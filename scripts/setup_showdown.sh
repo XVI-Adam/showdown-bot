@@ -40,4 +40,8 @@ sed -i '' -E "s/^exports\.bindaddress = .*/exports.bindaddress = '127.0.0.1';/" 
 grep -q "^exports.bindaddress = '127.0.0.1';" "$CONFIG" \
   || { echo "error: failed to set bindaddress in $CONFIG" >&2; exit 1; }
 
+# Our own formats (the paired evaluation format). The server compiles
+# config/*.ts when it starts.
+cp "$ROOT/scripts/showdown/custom-formats.ts" "$PS_DIR/config/custom-formats.ts"
+
 echo "==> Done. Start the server with: scripts/start_server.sh"

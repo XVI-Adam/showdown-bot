@@ -387,6 +387,30 @@ uv run python scripts/evaluate_all.py --run-dir logs/eval/phase7-mine -n 1000 --
 uv run python scripts/evaluate_all.py --run-dir logs/eval/phase7-mine --report
 ```
 
+## Phase A: paired evaluation and sparring partners
+
+Each team pair is played twice with the teams swapped, so the luck of the
+draw affects both agents equally. Teams come from the simulator's own
+random-battle generator, from a seed, in the custom format
+`gen9pairedrandombattle` (the Random Battle ruleset with player-supplied
+teams; `scripts/setup_showdown.sh` installs it). Full results:
+[reports/phaseA-evaluation.md](reports/phaseA-evaluation.md).
+
+- **Pairing helps, modestly:** one paired battle is worth 1.2 to 1.5
+  independent ones. Most of the noise is in-battle luck, not the teams.
+- **Reproduced:** `heuristic_v2` vs `heuristic` 52.6% (51.3-54.0%) over 4,000
+  paired battles. The mirror is level (no seat advantage).
+- **Sparring partners** (`setup_sweeper`, `switch_predictor`): the baseline
+  with one human-like habit. Against them a setup sweeper appears in 57% of
+  battles (1.3% otherwise), and our moves into an immunity double to 5.7%.
+  Both agents win under 40% once a sweeper is set up, and `heuristic_v2` is
+  level with both bots.
+
+```bash
+uv run python scripts/evaluate_paired.py heuristic_v2 heuristic -n 2000 --seed 1 --run-dir logs/eval/paired-mine --shard 0/4   # x4: 0/4 .. 3/4
+uv run python scripts/evaluate_paired.py heuristic_v2 heuristic --run-dir logs/eval/paired-mine --report
+```
+
 ## Learning from games (Phase 6)
 
 Offline only; no production agent changes. Full results: [reports/phase6-learning.md](reports/phase6-learning.md).
@@ -549,7 +573,8 @@ src/psbot/
   opponent_model/    belief over an opposing Pokémon's set, from measured set statistics
   analytics/         per-opponent profiles; team strength by matchup replay
   training/          decision datasets, behaviour cloning, opponent-adaptation analysis
-  evaluation/        Phase 7: per-battle metrics, decision probe, aggregation, report
+  evaluation/        Phase 7: per-battle metrics, decision probe, aggregation, report;
+                     Phase A: paired.py (team pairs, swapped replays, paired intervals)
   rl/
     observation.py   battle -> 112 floats, laid out to match the action space
     env.py           Gymnasium environment (poke-env SinglesEnv) + reward
@@ -563,8 +588,9 @@ src/psbot/
                      and the consent-based challenge/battle session
   analysis.py        what separates losses from wins, prediction accuracy, hybrid deviations
   report.py          Markdown performance report from evaluation results
-  players/           agents (poke-env Player subclasses): heuristic, ppo (also plays hybrids)
-scripts/             server setup/start, runnable entry points
+  players/           agents (poke-env Player subclasses): heuristic, ppo (also plays hybrids),
+                     scenario (setup_sweeper, switch_predictor sparring partners)
+scripts/             server setup/start, runnable entry points; showdown/ holds our custom format
 tests/               unit tests + end-to-end tests against the simulator
 vendor/              Showdown checkout (git-ignored, pinned by setup script)
 reports/             evaluation reports
