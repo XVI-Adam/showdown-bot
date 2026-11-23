@@ -275,3 +275,19 @@ def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> None:
     with path.open("a", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row) + "\n")
+
+
+def compare_runs(a: Sequence[dict[str, Any]], b: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Two agents' pair scores on the *same* team pairs (two runs with the same
+    seed against the same opponent): the mean difference and its 95%
+    interval, over the pairs both runs verified. Comparing pair by pair
+    removes the team draw a second time, on top of the swap."""
+    scores_b = {p["pair"]: p["score"] for p in b}
+    diffs = [p["score"] - scores_b[p["pair"]] for p in a if p["pair"] in scores_b]
+    n = len(diffs)
+    if n < 2:
+        raise ValueError("need at least two pairs played in both runs")
+    mu = sum(diffs) / n
+    var = sum((d - mu) ** 2 for d in diffs) / (n - 1)
+    half = Z * math.sqrt(var / n)
+    return {"n_pairs": n, "difference": mu, "ci": (mu - half, mu + half)}

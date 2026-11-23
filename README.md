@@ -411,6 +411,22 @@ uv run python scripts/evaluate_paired.py heuristic_v2 heuristic -n 2000 --seed 1
 uv run python scripts/evaluate_paired.py heuristic_v2 heuristic --run-dir logs/eval/paired-mine --report
 ```
 
+## Phase B engine (`heuristic_v3`)
+
+`heuristic_v2` plus Scarf-aware speed (with Choice-lock inference: two
+different moves since switching in rule out a Choice item) and a judgement of
+moves against a boosted foe (undo the boosts with Haze, phazing or Encore;
+do not hand it free turns with healing, Protect or our own setup). Also fixes
+Greninja-Bond's ability and lookups of in-battle formes such as Tera Ogerpon.
+Full results: [reports/phaseB-engine.md](reports/phaseB-engine.md).
+
+- **Against `setup_sweeper`:** 54.9%, +4.2 points over `heuristic_v2` on the
+  same team pairs (+1.7 to +6.8). Each change helps on its own.
+- **Elsewhere:** level with `heuristic_v2` (50.4% over 4,000 battles);
+  predicted switches are not addressed yet.
+- **Candidate:** `heuristic_v3` replaces `heuristic_v2` as the agent to test
+  against people; `heuristic` stays the default.
+
 ## Learning from games (Phase 6)
 
 Offline only; no production agent changes. Full results: [reports/phase6-learning.md](reports/phase6-learning.md).

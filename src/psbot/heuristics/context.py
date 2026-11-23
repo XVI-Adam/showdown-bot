@@ -15,10 +15,13 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from poke_env.battle import AbstractBattle, Move, MoveCategory, Pokemon, SideCondition, Status
+from poke_env.data import GenData
 
 from psbot.heuristics.damage import NO_DAMAGE, DamageEstimate, MixtureEstimate, estimate_damage
-from psbot.heuristics.mechanics import moves_first
-from psbot.heuristics.randbats import _move, possible_moves
+from psbot.heuristics.mechanics import choice_ruled_out, moves_first, moves_first_probability
+from psbot.heuristics.randbats import GEN, _move, possible_moves
+
+UNKNOWN_ITEM = GenData.from_gen(GEN).UNKNOWN_ITEM
 
 # Moves that only work on the user's first turn on the field.
 FIRST_TURN_ONLY_MOVES = frozenset({"fakeout", "firstimpression"})
@@ -92,6 +95,18 @@ class HeuristicWeights:
     # its damage value. 0 disables the check.
     switch_in_risk: float = 0.0
 
+    # ---- Phase B additions, also off by default.
+    # Speed order accounts for an unrevealed Choice Scarf, weighted by how
+    # likely the species is to hold one, and ruled out once the opponent has
+    # chosen two different moves since coming in (a Choice item locks it).
+    scarf_aware: bool = False
+    # Against an opponent with positive offensive boosts: cost per boost stage
+    # of a move that does nothing about it (healing, protecting, our own
+    # setup, hazards), and value per stage of one that undoes it (Haze,
+    # phazing, Encore into its setup move). 0 disables both.
+    boosted_foe_passive: float = 0.0
+    boosted_foe_reset: float = 0.0
+
 
 # The Phase 5 engine: the baseline plus the move model, the forward projection
 # and the damage refinements. The weights are first guesses, not tuned values:
@@ -104,9 +119,22 @@ V2_OVERRIDES: dict[str, float | bool] = {
     "switch_in_risk": 0.15,
 }
 
+# The Phase B engine: v2 plus Scarf-aware speed and the boosted-foe terms.
+# Again first guesses, not tuned: see reports/phaseB-engine.md.
+V3_OVERRIDES: dict[str, float | bool] = {
+    **V2_OVERRIDES,
+    "scarf_aware": True,
+    "boosted_foe_passive": 0.15,
+    "boosted_foe_reset": 0.25,
+}
+
 
 def v2_weights() -> HeuristicWeights:
     return replace(HeuristicWeights(), **V2_OVERRIDES)
+
+
+def v3_weights() -> HeuristicWeights:
+    return replace(HeuristicWeights(), **V3_OVERRIDES)
 
 
 @dataclass(frozen=True)
@@ -342,11 +370,37 @@ class BattleContext:
     def outspeeds(self, mon: Pokemon, priority: int = 0) -> bool:
         """Whether ``mon`` would act before the opposing active Pokémon.
 
-        Assumes the opponent uses a priority-0 move.
+        Assumes the opponent uses a priority-0 move. With ``scarf_aware``,
+        true when we move first more often than not.
         """
         if self.opp is None:
             return True
+        if self.weights.scarf_aware:
+            return self.first_probability(mon, priority) > 0.5
         return moves_first(self.battle, mon, self.opp, priority=priority)
+
+    @cached_property
+    def opp_scarf_probability(self) -> float:
+        """Chance the opposing active Pokémon holds a Choice Scarf we have not
+        seen. 0 unless ``scarf_aware``; 0 once its item is known (a known
+        Scarf is already in its speed) or a Choice item is ruled out."""
+        from psbot.opponent_model import belief_for  # avoids an import cycle
+
+        opp = self.opp
+        if not self.weights.scarf_aware or opp is None:
+            return 0.0
+        if opp.item not in (UNKNOWN_ITEM, None) or choice_ruled_out(self.battle):
+            return 0.0
+        return belief_for(opp).item_probabilities().get("choicescarf", 0.0)
+
+    def first_probability(self, mon: Pokemon, priority: int = 0) -> float:
+        """Chance ``mon`` acts before the opposing active Pokémon (which is
+        assumed to use a priority-0 move)."""
+        if self.opp is None:
+            return 1.0
+        return moves_first_probability(
+            self.battle, mon, self.opp, priority=priority, other_scarf=self.opp_scarf_probability
+        )
 
     def act_probability(self, move: Move) -> float:
         """Chance our active Pokémon actually gets ``move`` off this turn.
@@ -364,7 +418,10 @@ class BattleContext:
             chance *= 0.2
         elif self.me.status == Status.SLP and not move.sleep_usable:
             chance *= 1 / 3
-        if not self.outspeeds(self.me, move.priority):
+        if self.weights.scarf_aware:
+            second = 1 - self.first_probability(self.me, move.priority)
+            chance *= 1 - second * self.threat(self.me).damage.ko_probability(self.my_hp)
+        elif not self.outspeeds(self.me, move.priority):
             chance *= 1 - self.threat(self.me).damage.ko_probability(self.my_hp)
         return chance
 
@@ -384,11 +441,12 @@ class BattleContext:
             return -1.0
         move, attack = self.best_attack(mon)
         threat = self.threat(mon).damage
-        first = self.outspeeds(mon, move.priority if move is not None else 0)
+        priority = move.priority if move is not None else 0
         dealt = min(attack.mean_fraction, self.opp_hp) * attack.accuracy
         taken = min(threat.expected, hp)
-        if first:
-            taken *= 1 - attack.ko_probability(self.opp_hp)
-        else:
-            dealt *= 1 - threat.ko_probability(hp)
-        return dealt - taken
+        first_value = dealt - taken * (1 - attack.ko_probability(self.opp_hp))
+        second_value = dealt * (1 - threat.ko_probability(hp)) - taken
+        if self.weights.scarf_aware:
+            p = self.first_probability(mon, priority)
+            return p * first_value + (1 - p) * second_value
+        return first_value if self.outspeeds(mon, priority) else second_value

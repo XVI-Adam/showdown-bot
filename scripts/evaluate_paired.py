@@ -3,6 +3,7 @@
 Usage:
     uv run python scripts/evaluate_paired.py heuristic_v2 heuristic -n 500 --run-dir logs/eval/paired-x --shard 0/4
     uv run python scripts/evaluate_paired.py heuristic_v2 heuristic --run-dir logs/eval/paired-x --report
+    uv run python scripts/evaluate_paired.py - - --run-dir RUN_A --report --compare RUN_B   # same seed and opponent
 
 Pairs are numbered from 0 and generated from --seed, so two runs with the
 same seed play the same teams. --shard i/k plays every k-th block of pairs, so
@@ -28,6 +29,7 @@ from psbot.config import local_server_configuration
 from psbot.evaluation.paired import (
     PAIRED_FORMAT,
     SequenceTeambuilder,
+    compare_runs,
     generate_team_pairs,
     score_pairs,
     simulator_commit,
@@ -102,9 +104,25 @@ async def run_shard(args: argparse.Namespace) -> int:
     return 0
 
 
+def load_pairs(run_dir: Path) -> list[dict]:
+    return [json.loads(line) for path in sorted(run_dir.glob("pairs-*.jsonl")) for line in path.read_text().splitlines()]
+
+
+def compare(run_dir: Path, other: Path) -> int:
+    meta, other_meta = (json.loads((d / "meta.json").read_text()) for d in (run_dir, other))
+    if (meta["seed"], meta["agent_b"]) != (other_meta["seed"], other_meta["agent_b"]):
+        print("error: the runs must share the seed and the opponent", file=sys.stderr)
+        return 1
+    result = compare_runs(load_pairs(run_dir), load_pairs(other))
+    low, high = result["ci"]
+    print(f"{meta['agent_a']} minus {other_meta['agent_a']}, both vs {meta['agent_b']} on the same "
+          f"{result['n_pairs']} team pairs (seed {meta['seed']}): {result['difference']:+.1%} ({low:+.1%} to {high:+.1%})")  # fmt: skip
+    return 0
+
+
 def report(run_dir: Path) -> int:
     meta = json.loads((run_dir / "meta.json").read_text())
-    rows = [json.loads(line) for path in sorted(run_dir.glob("pairs-*.jsonl")) for line in path.read_text().splitlines()]
+    rows = load_pairs(run_dir)
     blocks = [json.loads(line) for path in sorted(run_dir.glob("blocks-*.jsonl")) for line in path.read_text().splitlines()]
     dropped: dict[str, int] = {}
     for block in blocks:
@@ -150,9 +168,12 @@ def main() -> int:
     parser.add_argument("--shard", default="0/1", help="i/k: play every k-th block of pairs starting at i")
     parser.add_argument("--concurrency", type=int, default=10)
     parser.add_argument("--report", action="store_true", help="summarise the run directory")
+    parser.add_argument("--compare", metavar="RUN_DIR", help="with --report: pair-by-pair difference from another run")
     args = parser.parse_args()
     setup_logging(verbose=False)
     if args.report:
+        if args.compare:
+            return compare(Path(args.run_dir), Path(args.compare))
         return report(Path(args.run_dir))
     try:
         require_server()

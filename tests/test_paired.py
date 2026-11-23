@@ -172,3 +172,14 @@ def test_team_cache_survives_a_corrupt_file_and_merges(tmp_path) -> None:
     _write_cache(path, {"b": {"packed": "2"}})  # another shard's teams
     assert set(_read_cache(path)) == {"a", "b"}
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_compare_runs_differences_pair_by_pair() -> None:
+    from psbot.evaluation.paired import compare_runs
+
+    a = [{"pair": i, "score": s} for i, s in enumerate([1.0, 0.5, 0.5, 1.0])]
+    b = [{"pair": i, "score": s} for i, s in enumerate([0.5, 0.5, 0.0, 1.0])] + [{"pair": 9, "score": 0.0}]
+    result = compare_runs(a, b)
+    assert result["n_pairs"] == 4
+    assert result["difference"] == pytest.approx(0.25)
+    assert result["ci"][0] < 0.25 < result["ci"][1]

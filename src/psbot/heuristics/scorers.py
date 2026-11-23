@@ -21,8 +21,10 @@ from psbot.heuristics.mechanics import (
     HAZARD_REMOVAL_MOVES,
     MAX_LAYERS,
     hazard_entry_fraction,
+    moves_since_entry,
     status_block_reason,
 )
+from psbot.heuristics.randbats import _move
 
 # Healing moves whose amount is not in the move data's ``heal`` field.
 # Moonlight/Morning Sun/Synthesis/Shore Up restore 1/2 max HP in neutral
@@ -374,6 +376,63 @@ def score_projection(ctx: BattleContext, target: Move | Pokemon) -> ScoreCompone
     return ScoreComponent(projection.mode, weight * shortfall, projection.notes[key])
 
 
+# Moves that undo an opponent's boosts: Haze and Clear Smog reset them,
+# phazing forces the boosted Pokémon out, Topsy-Turvy inverts, Spectral Thief
+# steals them. Encore counts only when it locks the foe into its setup move.
+BOOST_RESET_MOVES = frozenset({"haze", "clearsmog", "topsyturvy", "spectralthief"})
+PHAZING_MOVES = frozenset({"roar", "whirlwind", "dragontail", "circlethrow"})
+
+
+def opp_boost_stages(ctx: BattleContext) -> float:
+    """Offensive boost stages of the opposing active Pokémon: the larger of
+    Attack and Special Attack, plus half its Speed boost (positive parts)."""
+    if ctx.opp is None:
+        return 0.0
+    b = ctx.opp.boosts
+    return max(b.get("atk", 0), b.get("spa", 0), 0) + 0.5 * max(b.get("spe", 0), 0)
+
+
+def score_boosted_foe(ctx: BattleContext, move: Move) -> ScoreComponent | None:
+    """Against a boosted opponent: undoing the boosts is worth a lot, and a
+    move that does nothing about them (healing, protecting, our own setup,
+    hazards) gives it another free turn. Weighted per boost stage."""
+    w = ctx.weights
+    if (w.boosted_foe_passive <= 0 and w.boosted_foe_reset <= 0) or ctx.me is None or ctx.opp is None:
+        return None
+    stages = opp_boost_stages(ctx)
+    if stages <= 0:
+        return None
+    resets = move.id in BOOST_RESET_MOVES
+    if move.id in PHAZING_MOVES:
+        resets = ctx.opp_remaining > 1  # phazing fails against their last Pokémon
+    elif move.id == "encore":
+        used = moves_since_entry(ctx.battle)
+        resets = bool(used) and bool(setup_moves_of([_move(used[-1])]))
+    if resets and move.category != MoveCategory.STATUS and ctx.damage(ctx.me, move).max_fraction <= 0:
+        resets = False  # a damaging reset that cannot hit (immunity) does nothing
+    if resets:
+        value = w.boosted_foe_reset * stages * ctx.act_probability(move)
+        return ScoreComponent("boosted_foe", value, f"undoes +{stages:g} boosts")
+    passive = move.category == MoveCategory.STATUS and (
+        move.target in (Target.SELF, Target.FOE_SIDE) or move.id in ("wish", "substitute")
+    )
+    if passive:
+        return ScoreComponent("boosted_foe", -w.boosted_foe_passive * stages, f"gives a +{stages:g} foe a free turn")
+    return None
+
+
+def setup_moves_of(moves: list[Move]) -> list[Move]:
+    """The moves that raise the user's own Attack, Special Attack or Speed."""
+    return [
+        m
+        for m in moves
+        if m.category == MoveCategory.STATUS
+        and m.target == Target.SELF
+        and m.boosts
+        and any(m.boosts.get(stat, 0) > 0 for stat in ("atk", "spa", "spe"))
+    ]
+
+
 DEFAULT_MOVE_SCORERS: tuple[MoveScorer, ...] = (
     score_damage,
     score_ko,
@@ -386,6 +445,7 @@ DEFAULT_MOVE_SCORERS: tuple[MoveScorer, ...] = (
     score_matchup,
     score_switch_in_risk,
     score_projection,
+    score_boosted_foe,
 )
 DEFAULT_SWITCH_SCORERS: tuple[SwitchScorer, ...] = (
     score_switch_entry,

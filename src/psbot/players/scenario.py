@@ -22,12 +22,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from poke_env.battle import AbstractBattle, Move, MoveCategory, Pokemon, Target
+from poke_env.battle import AbstractBattle, Move, Pokemon
 from poke_env.player import BattleOrder
 
 from psbot.heuristics.context import BattleContext
 from psbot.heuristics.damage import estimate_damage
 from psbot.heuristics.randbats import _move
+from psbot.heuristics.scorers import setup_moves_of
 from psbot.players.heuristic import HeuristicPlayer
 
 logger = logging.getLogger(__name__)
@@ -41,17 +42,9 @@ PREDICT_MAX_TAKEN = 0.15  # a switch-in must take at most this share of its HP f
 PREDICT_MIN_HP = 0.5  # and have at least this much HP
 
 
-def setup_moves(mon: Pokemon, moves: list[Move] | None = None) -> list[Move]:
+def setup_moves(mon: Pokemon | None, moves: list[Move] | None = None) -> list[Move]:
     """Moves that raise one of ``mon``'s own offensive stats."""
-    candidates = moves if moves is not None else list(mon.moves.values())
-    return [
-        m
-        for m in candidates
-        if m.category == MoveCategory.STATUS
-        and m.target == Target.SELF
-        and m.boosts
-        and any(m.boosts.get(stat, 0) > 0 for stat in OFFENSIVE_STATS)
-    ]
+    return setup_moves_of(moves if moves is not None else list(mon.moves.values()))
 
 
 def useful_stages(mon: Pokemon, move: Move) -> int:

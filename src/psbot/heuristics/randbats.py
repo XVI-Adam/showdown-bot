@@ -48,10 +48,34 @@ def _load_sets() -> dict[str, Any]:
         return {}
 
 
+# Formes the opponent's side is shown under another forme's name: a
+# Greninja-Bond appears as "Greninja", so both sets are candidates.
+DISPLAY_ALIASES: dict[str, tuple[str, ...]] = {"greninja": ("greninjabond",)}
+
+
+def lookup_keys(mon: Pokemon) -> list[str]:
+    """Species ids to look a Pokémon up under, most specific first.
+
+    In-battle formes (Ogerpon after Terastallizing, Minior-Meteor,
+    Palafin-Hero...) are not generated, so their data lives under the forme
+    they came from (``battleOnly`` in the dex), and only then under the base
+    species: Ogerpon-Wellspring-Tera is an Ogerpon-Wellspring, not a
+    Teal Mask Ogerpon.
+    """
+    keys = [mon.species]
+    battle_only = GenData.from_gen(GEN).pokedex.get(mon.species, {}).get("battleOnly")
+    if isinstance(battle_only, list):  # a few formes list several origins
+        battle_only = battle_only[0] if battle_only else None
+    if battle_only:
+        keys.append(to_id_str(battle_only))
+    keys.append(to_id_str(mon.base_species))
+    return list(dict.fromkeys(keys))
+
+
 def _species_entry(mon: Pokemon) -> dict[str, Any] | None:
-    """Look up a species, falling back to its base species for cosmetic formes."""
+    """Look up a species (see ``lookup_keys``)."""
     sets = _load_sets()
-    for key in (mon.species, to_id_str(mon.base_species)):
+    for key in lookup_keys(mon):
         if key in sets:
             return sets[key]
     return None
@@ -71,12 +95,27 @@ def possible_moves(mon: Pokemon) -> tuple[Move, ...]:
     return tuple(_move(move_id) for move_id in sorted(ids))
 
 
+def forme_ability(mon: Pokemon) -> str | None:
+    """The ability an in-battle forme always has (Ogerpon's Tera formes have
+    Embody Aspect, whatever the pre-Tera set had), or None."""
+    entry = GenData.from_gen(GEN).pokedex.get(mon.species, {})
+    abilities = list(entry.get("abilities", {}).values())
+    if entry.get("battleOnly") and len(abilities) == 1:
+        return to_id_str(abilities[0])
+    return None
+
+
 def certain_ability(mon: Pokemon) -> str | None:
     """The species' ability if every generated set has the same one."""
+    fixed = forme_ability(mon)
+    if fixed is not None:
+        return fixed
     entry = _species_entry(mon)
     if entry is None:
         return None
-    abilities = {to_id_str(a) for s in entry["sets"] for a in s["abilities"]}
+    sets = _load_sets()
+    entries = [entry] + [sets[a] for a in DISPLAY_ALIASES.get(mon.species, ()) if a in sets]
+    abilities = {to_id_str(a) for e in entries for s in e["sets"] for a in s["abilities"]}
     return next(iter(abilities)) if len(abilities) == 1 else None
 
 

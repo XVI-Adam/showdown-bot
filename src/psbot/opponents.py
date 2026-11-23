@@ -7,7 +7,7 @@ from typing import Any
 
 from poke_env.player import MaxBasePowerPlayer, Player, RandomPlayer, SimpleHeuristicsPlayer
 
-from psbot.players.heuristic import HeuristicPlayer, HeuristicV2Player
+from psbot.players.heuristic import HeuristicPlayer, HeuristicV2Player, HeuristicV3Player
 from psbot.players.ppo import PPOPlayer
 from psbot.players.scenario import SetupSweeperPlayer, SwitchPredictorPlayer
 
@@ -17,6 +17,7 @@ SCRIPTED_OPPONENTS: dict[str, type[Player]] = {
     "simple_heuristics": SimpleHeuristicsPlayer,
     "heuristic": HeuristicPlayer,
     "heuristic_v2": HeuristicV2Player,
+    "heuristic_v3": HeuristicV3Player,
     # Phase A sparring partners: the baseline with a human-like habit added.
     "setup_sweeper": SetupSweeperPlayer,
     "switch_predictor": SwitchPredictorPlayer,

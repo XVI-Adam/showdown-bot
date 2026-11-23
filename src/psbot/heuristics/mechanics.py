@@ -18,6 +18,8 @@ from poke_env.battle import (
     Status,
 )
 
+from poke_env.data import to_id_str
+
 from psbot.heuristics.damage import fill_unknowns, is_own
 
 # Moves that clear entry hazards from the user's side.
@@ -72,6 +74,55 @@ def effective_speed(battle: AbstractBattle, mon: Pokemon) -> float:
     if SideCondition.TAILWIND in side:
         speed *= 2
     return speed
+
+
+CHOICE_ITEMS = frozenset({"choicescarf", "choiceband", "choicespecs"})
+
+
+def moves_since_entry(battle: AbstractBattle, opponent: bool = True) -> list[str]:
+    """Move ids the active Pokémon of one side has chosen since it last came
+    in, in order, from the battle's protocol log. Moves called by another move
+    or forced (``[from]``: Sleep Talk, Outrage's lock, Encore...) are left
+    out, since they say nothing about a Choice item."""
+    role = battle.opponent_role if opponent else battle.player_role
+    if role is None:
+        return []
+    used: list[str] = []
+    for event in getattr(battle, "_replay_data", None) or []:
+        if len(event) < 3 or not event[2].startswith(role):
+            continue
+        if event[1] in ("switch", "drag", "replace"):
+            used = []
+        elif event[1] == "move" and len(event) > 3 and not any("[from]" in e for e in event[4:]):
+            used.append(to_id_str(event[3]))
+    return used
+
+
+def choice_ruled_out(battle: AbstractBattle) -> bool:
+    """The opposing active Pokémon chose two different moves since it came in,
+    so it is not holding a Choice item (which locks it into one)."""
+    return len(set(moves_since_entry(battle))) >= 2
+
+
+def moves_first_probability(
+    battle: AbstractBattle,
+    mon: Pokemon,
+    other: Pokemon,
+    priority: int = 0,
+    other_priority: int = 0,
+    other_scarf: float = 0.0,
+) -> float:
+    """Chance ``mon`` acts before ``other`` when ``other`` holds an unrevealed
+    Choice Scarf with probability ``other_scarf``. Speed ties count as second."""
+    if priority != other_priority:
+        return 1.0 if priority > other_priority else 0.0
+    mine, theirs = effective_speed(battle, mon), effective_speed(battle, other)
+    trick_room = Field.TRICK_ROOM in battle.fields
+
+    def first(their_speed: float) -> float:
+        return float(mine < their_speed if trick_room else mine > their_speed)
+
+    return (1 - other_scarf) * first(theirs) + other_scarf * first(theirs * 1.5)
 
 
 def moves_first(

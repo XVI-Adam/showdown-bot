@@ -36,7 +36,7 @@ from poke_env.battle import Pokemon
 from poke_env.data import GenData, to_id_str
 
 from psbot.config import PROJECT_ROOT
-from psbot.heuristics.randbats import GEN, _species_entry
+from psbot.heuristics.randbats import DISPLAY_ALIASES, GEN, _species_entry, forme_ability, lookup_keys
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ UNKNOWN_ITEM: str = GenData.from_gen(GEN).UNKNOWN_ITEM
 _MAX_POOL_TO_ENUMERATE = 10
 
 # Shown to the opponent under another forme's name, so both must be candidates.
-_DISPLAYED_AS = {"greninjabond": "greninja"}
+_DISPLAYED_AS = {real: shown for shown, reals in DISPLAY_ALIASES.items() for real in reals}
 
 Candidate = tuple[frozenset[str], str, str, float]  # moves, ability, item, weight
 
@@ -101,10 +101,18 @@ def _from_pools(species: str, base_species: str) -> tuple[Candidate, ...]:
 def candidates_for(mon: Pokemon) -> tuple[list[Candidate] | tuple[Candidate, ...], bool]:
     """Candidate sets for a species, and whether they come from measurement."""
     table = _measured()
-    for key in (mon.species, to_id_str(mon.base_species)):
+    candidates: list[Candidate] | tuple[Candidate, ...] | None = None
+    measured = True
+    for key in lookup_keys(mon):
         if key in table:
-            return table[key], True
-    return _from_pools(mon.species, to_id_str(mon.base_species)), False
+            candidates = table[key]
+            break
+    if candidates is None:
+        candidates, measured = _from_pools(mon.species, to_id_str(mon.base_species)), False
+    fixed = forme_ability(mon)
+    if fixed is not None:  # the forme's own ability replaces the generated one
+        candidates = [(moves, fixed, item, weight) for moves, _, item, weight in candidates]
+    return candidates, measured
 
 
 @dataclass(frozen=True)
