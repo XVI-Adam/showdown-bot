@@ -427,6 +427,20 @@ Full results: [reports/phaseB-engine.md](reports/phaseB-engine.md).
 - **Candidate:** `heuristic_v3` replaces `heuristic_v2` as the agent to test
   against people; `heuristic` stays the default.
 
+## Phase C search (`search`)
+
+The Phase B engine deciding by a one-turn payoff matrix: every action of
+ours against every reply of theirs (attack, or switch to a revealed bench
+Pokémon), each played out with turn order, knockouts, hazards and the next
+turn's exchange. Full results: [reports/phaseC-search.md](reports/phaseC-search.md).
+
+- **Best response to an attack (`search`):** 53.8% against `heuristic_v3`
+  over 4,000 battles on fresh teams, and +3.1 points against
+  `switch_predictor`, but -4.3 against `setup_sweeper`. A candidate, not yet
+  promoted.
+- **Solved as a game and sampled (`search_nash`):** 47.3% against v3.
+  Hedging against switches the bots rarely make costs more than it saves.
+
 ## Learning from games (Phase 6)
 
 Offline only; no production agent changes. Full results: [reports/phase6-learning.md](reports/phase6-learning.md).
@@ -587,6 +601,7 @@ src/psbot/
     engine.py        sums components, ranks actions, decides Terastallization
     lookahead.py     forward projection: sweep check and minimax endgame (v2 only)
   opponent_model/    belief over an opposing Pokémon's set, from measured set statistics
+  search/            Phase C: one-turn payoff matrix (payoff.py) and zero-sum solver (matrix.py)
   analytics/         per-opponent profiles; team strength by matchup replay
   training/          decision datasets, behaviour cloning, opponent-adaptation analysis
   evaluation/        Phase 7: per-battle metrics, decision probe, aggregation, report;
@@ -605,7 +620,7 @@ src/psbot/
   analysis.py        what separates losses from wins, prediction accuracy, hybrid deviations
   report.py          Markdown performance report from evaluation results
   players/           agents (poke-env Player subclasses): heuristic, ppo (also plays hybrids),
-                     scenario (setup_sweeper, switch_predictor sparring partners)
+                     scenario (setup_sweeper, switch_predictor sparring partners), search
 scripts/             server setup/start, runnable entry points; showdown/ holds our custom format
 tests/               unit tests + end-to-end tests against the simulator
 vendor/              Showdown checkout (git-ignored, pinned by setup script)

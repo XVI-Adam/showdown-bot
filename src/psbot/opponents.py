@@ -9,6 +9,7 @@ from poke_env.player import MaxBasePowerPlayer, Player, RandomPlayer, SimpleHeur
 
 from psbot.players.heuristic import HeuristicPlayer, HeuristicV2Player, HeuristicV3Player
 from psbot.players.ppo import PPOPlayer
+from psbot.players.search import NashSearchPlayer, SearchPlayer
 from psbot.players.scenario import SetupSweeperPlayer, SwitchPredictorPlayer
 
 SCRIPTED_OPPONENTS: dict[str, type[Player]] = {
@@ -18,6 +19,10 @@ SCRIPTED_OPPONENTS: dict[str, type[Player]] = {
     "heuristic": HeuristicPlayer,
     "heuristic_v2": HeuristicV2Player,
     "heuristic_v3": HeuristicV3Player,
+    # Phase C: v3 deciding by a one-turn payoff matrix (best response to an
+    # attack), and the same matrix solved as a game and sampled.
+    "search": SearchPlayer,
+    "search_nash": NashSearchPlayer,
     # Phase A sparring partners: the baseline with a human-like habit added.
     "setup_sweeper": SetupSweeperPlayer,
     "switch_predictor": SwitchPredictorPlayer,
