@@ -67,6 +67,21 @@ class Reply:
 
 
 @dataclass(frozen=True)
+class Turn:
+    """One pairing played forward. HP is in fractions of max HP; ``dealt`` and
+    ``taken`` include entry hazards, which ``*_entry_hp`` has already removed."""
+
+    ours: Pokemon  # in front of them after the turn
+    theirs: Pokemon
+    my_entry_hp: float
+    their_entry_hp: float
+    dealt: float
+    taken: float
+    p_we_faint: float
+    p_they_faint: float
+
+
+@dataclass(frozen=True)
 class Game:
     actions: list[ActionEvaluation]
     replies: list[Reply]
@@ -95,13 +110,13 @@ class TurnModel:
     """Plays one turn forward for any (our action, their reply) pair."""
 
     def __init__(self, ctx: BattleContext) -> None:
-        if ctx.me is None or ctx.opp is None:
-            raise ValueError("needs an active Pokémon on both sides")
         self.ctx = ctx
         self.battle = ctx.battle
-        self.me: Pokemon = ctx.me
-        self.opp: Pokemon = ctx.opp
-        self._duel_cache: dict[tuple[int, int, float, float], float] = {}
+        # Either may be None (a fainted Pokémon not yet replaced): the matchup
+        # and duel helpers still work for other pairs, but ``game`` needs both.
+        self.me: Pokemon = ctx.me  # type: ignore[assignment]
+        self.opp: Pokemon = ctx.opp  # type: ignore[assignment]
+        self._matchup_cache: dict[tuple[int, int], tuple[DamageEstimate, DamageEstimate, bool]] = {}
 
     # ------------------------------------------------------------ pieces
 
@@ -140,36 +155,37 @@ class TurnModel:
             p * hit.accuracy + (1 - p) * own_best.accuracy,
         ) if p < 1 else hit
 
+    def matchup(self, mine: Pokemon, theirs: Pokemon) -> tuple[DamageEstimate, DamageEstimate, bool]:
+        """(our best hit on them, their likely hit on us, we move first), independent of HP."""
+        key = (id(mine), id(theirs))
+        if key not in self._matchup_cache:
+            moves = list(self.battle.available_moves) if mine is self.me else list(mine.moves.values())
+            best_move, attack = None, DamageEstimate()
+            for move in moves:
+                estimate = self.our_hit(mine, theirs, move)
+                if estimate.expected > attack.expected:
+                    best_move, attack = move, estimate
+            # The engine's cached threat for their active Pokémon; the move model for their bench.
+            threat = self.ctx.threat(mine) if theirs is self.opp else self.ctx._modelled_threat(theirs, mine)
+            first = moves_first(self.battle, mine, theirs, priority=best_move.priority if best_move else 0)
+            self._matchup_cache[key] = (attack, threat.damage, first)
+        return self._matchup_cache[key]
+
     def duel(self, mine: Pokemon, theirs: Pokemon, my_hp: float, their_hp: float) -> float:
         """Next turn's expected exchange (dealt minus taken) between two Pokémon."""
-        key = (id(mine), id(theirs), round(my_hp, 2), round(their_hp, 2))
-        if key in self._duel_cache:
-            return self._duel_cache[key]
         if my_hp <= 0 or their_hp <= 0:
             return 0.0
-        moves = list(self.battle.available_moves) if mine is self.me else list(mine.moves.values())
-        best_move, attack = None, DamageEstimate()
-        for move in moves:
-            estimate = self.our_hit(mine, theirs, move)
-            if estimate.expected > attack.expected:
-                best_move, attack = move, estimate
-        # The engine's cached threat for their active Pokémon; the move model for their bench.
-        threat = self.ctx.threat(mine) if theirs is self.opp else self.ctx._modelled_threat(theirs, mine)
-        first = moves_first(self.battle, mine, theirs, priority=best_move.priority if best_move else 0)
+        attack, threat, first = self.matchup(mine, theirs)
         dealt = min(attack.mean_fraction, their_hp) * attack.accuracy
-        taken = min(threat.damage.expected, my_hp)
+        taken = min(threat.expected, my_hp)
         if first:
-            value = dealt - taken * (1 - attack.ko_probability(their_hp))
-        else:
-            value = dealt * (1 - threat.damage.ko_probability(my_hp)) - taken
-        self._duel_cache[key] = value
-        return value
+            return dealt - taken * (1 - attack.ko_probability(their_hp))
+        return dealt * (1 - threat.ko_probability(my_hp)) - taken
 
     # ------------------------------------------------------------ one turn
 
-    def outcome(self, action: ActionEvaluation, reply: Reply) -> float:
-        """Our payoff, in HP bars, for this pairing (excluding static components)."""
-        w = self.ctx.weights
+    def turn(self, action: ActionEvaluation, reply: Reply) -> Turn:
+        """Play one pairing forward (excluding static components)."""
         ours = self.me if action.kind == "move" else action.target
         assert isinstance(ours, Pokemon)
         theirs = reply.mon
@@ -185,6 +201,7 @@ class TurnModel:
             hazards = min(hazard_entry_fraction(self.battle, theirs), their_hp)
             dealt += hazards
             their_hp -= hazards
+        my_entry_hp, their_entry_hp = my_hp, their_hp
 
         our_move = action.target if action.kind == "move" else None
         hit = self.our_hit(self.me, theirs, our_move) if isinstance(our_move, Move) else DamageEstimate()
@@ -218,16 +235,23 @@ class TurnModel:
             if reply.kind == "attack":
                 taken += min(their.expected, my_hp)
                 p_we_faint = their.ko_probability(my_hp)
+        return Turn(ours, theirs, my_entry_hp, their_entry_hp, dealt, taken, p_we_faint, p_they_faint)
 
-        value = w.damage * dealt - w.damage_taken * taken + w.ko * (p_they_faint - p_we_faint)
+    def outcome(self, action: ActionEvaluation, reply: Reply) -> float:
+        """Our payoff, in HP bars, for this pairing (excluding static components)."""
+        w = self.ctx.weights
+        t = self.turn(action, reply)
+        value = w.damage * t.dealt - w.damage_taken * t.taken + w.ko * (t.p_they_faint - t.p_we_faint)
         # ``taken`` and ``dealt`` already include entry hazards.
-        after_mine = max(ours.current_hp_fraction - taken, 0.0)
-        after_theirs = max(theirs.current_hp_fraction - dealt, 0.0)
-        alive = (1 - p_we_faint) * (1 - p_they_faint)
-        value += w.continuation * alive * self.duel(ours, theirs, after_mine, after_theirs)
+        after_mine = max(t.ours.current_hp_fraction - t.taken, 0.0)
+        after_theirs = max(t.theirs.current_hp_fraction - t.dealt, 0.0)
+        alive = (1 - t.p_we_faint) * (1 - t.p_they_faint)
+        value += w.continuation * alive * self.duel(t.ours, t.theirs, after_mine, after_theirs)
         return value
 
     def game(self, actions: list[ActionEvaluation]) -> Game:
+        if self.ctx.me is None or self.ctx.opp is None:
+            raise ValueError("needs an active Pokémon on both sides")
         replies = self.replies()
         static = np.array([static_value(a) for a in actions])
         payoff = np.array([[self.outcome(a, r) for r in replies] for a in actions]) + static[:, None]

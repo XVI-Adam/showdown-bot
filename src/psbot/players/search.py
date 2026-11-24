@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import random
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -78,7 +79,7 @@ class SearchPlayer(HeuristicPlayer):
         if len(evaluations) < 2 or ctx.free_switch or ctx.me is None or ctx.opp is None:
             return super().choose_move(battle)
         try:
-            game = TurnModel(ctx).game(evaluations)
+            game = self.turn_model(ctx).game(evaluations)
             solution = solve(game.payoff)
         except Exception:
             logger.exception("search failed on turn %s of %s", battle.turn, battle.battle_tag)
@@ -100,6 +101,9 @@ class SearchPlayer(HeuristicPlayer):
             }
             self.recorder.record_decision(battle, [chosen, *[e for e in evaluations if e is not chosen]], extra=extra)
         return self.create_order(chosen.target, terastallize=chosen.terastallize)
+
+    def turn_model(self, ctx: BattleContext) -> TurnModel:
+        return TurnModel(ctx)
 
     def _pick(self, payoff: np.ndarray, equilibrium: np.ndarray) -> int:
         if self.mode in ("prior", "attack_only"):
@@ -126,3 +130,32 @@ class NashSearchPlayer(SearchPlayer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("mode", "nash")
         super().__init__(*args, **kwargs)
+
+
+class ValueSearchPlayer(SearchPlayer):
+    """Phase D: the same search (attack-only), with the value network scoring
+    where each pairing leaves the battle (``psbot.value.search``).
+
+    ``value_net`` is a path to a saved network (default
+    ``checkpoints/value/value_net.npz``).
+    """
+
+    local_rate = False
+
+    def __init__(self, *args: Any, value_net: str | Path | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        from psbot.value.net import DEFAULT_PATH, ValueNet
+
+        self.net = ValueNet.load(Path(value_net) if value_net else DEFAULT_PATH)
+
+    def turn_model(self, ctx: BattleContext) -> TurnModel:
+        from psbot.value.search import ValueTurnModel
+
+        return ValueTurnModel(ctx, self.net, local_rate=self.local_rate)
+
+
+class LocalRateValueSearchPlayer(ValueSearchPlayer):
+    """``search_value`` with the kept engine components priced at the
+    network's local value of damage (``ValueTurnModel.exchange_rate``)."""
+
+    local_rate = True

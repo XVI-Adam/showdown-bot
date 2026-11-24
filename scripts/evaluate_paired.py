@@ -8,7 +8,8 @@ Usage:
 Pairs are numbered from 0 and generated from --seed, so two runs with the
 same seed play the same teams. --shard i/k plays every k-th block of pairs, so
 several processes can share a run; each appends to its own files and --report
-combines whatever is there. See psbot/evaluation/paired.py for the method.
+combines whatever is there. --record-states also saves every position both
+players decided in, labelled with the result (psbot/value/collect.py). See psbot/evaluation/paired.py for the method.
 
 Requires the local server with the paired format: re-run
 scripts/setup_showdown.sh once, then scripts/start_server.sh.
@@ -43,6 +44,7 @@ from psbot.logging_setup import setup_logging
 from psbot.opponents import make_opponent
 from psbot.runner import BattleRunError, run_battles
 from psbot.server import ServerUnavailableError, require_server
+from psbot.value.collect import StateSink, attach_states
 
 BLOCK = 50  # pairs per batch of battles (fresh players each batch)
 
@@ -55,6 +57,7 @@ async def play_block(args: argparse.Namespace, start: int, run_dir: Path, shard:
     pairs = generate_team_pairs(min(BLOCK, args.n_pairs - start), args.seed, start=start)
     teams_a, teams_b = team_orders(pairs)
     sink = MetricsSink(run_dir / f"battles-{shard}.jsonl")
+    states = StateSink() if args.record_states else None
     players = {}
     for side, name, other, teams in (("a", args.agent_a, args.agent_b, teams_a), ("b", args.agent_b, args.agent_a, teams_b)):
         player = make_opponent(
@@ -66,6 +69,8 @@ async def play_block(args: argparse.Namespace, start: int, run_dir: Path, shard:
             team=SequenceTeambuilder(teams),
         )
         players[side] = attach(player, sink, name, other)
+        if states is not None:
+            attach_states(player, states, name)
     started = time.monotonic()
     await run_battles(players["a"], players["b"], n_battles=len(teams_a), timeout_per_battle=300)
     games = []
@@ -81,7 +86,10 @@ async def play_block(args: argparse.Namespace, start: int, run_dir: Path, shard:
     scored, dropped = score_pairs(games, pairs)
     write_jsonl(run_dir / f"games-{shard}.jsonl", games)
     write_jsonl(run_dir / f"pairs-{shard}.jsonl", scored)
-    return {"start": start, "pairs": len(scored), "dropped": dropped, "seconds": round(time.monotonic() - started, 1)}
+    extra = {}
+    if states is not None:
+        extra = {"states": states.save(run_dir / "states" / f"{start:05d}.npz"), "state_failures": states.n_failed}
+    return {**extra, "start": start, "pairs": len(scored), "dropped": dropped, "seconds": round(time.monotonic() - started, 1)}
 
 
 async def run_shard(args: argparse.Namespace) -> int:
@@ -167,6 +175,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--shard", default="0/1", help="i/k: play every k-th block of pairs starting at i")
     parser.add_argument("--concurrency", type=int, default=10)
+    parser.add_argument("--record-states", action="store_true", help="save positions for the value network (Phase D)")
     parser.add_argument("--report", action="store_true", help="summarise the run directory")
     parser.add_argument("--compare", metavar="RUN_DIR", help="with --report: pair-by-pair difference from another run")
     args = parser.parse_args()

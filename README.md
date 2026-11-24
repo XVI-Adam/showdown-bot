@@ -441,6 +441,26 @@ turn's exchange. Full results: [reports/phaseC-search.md](reports/phaseC-search.
 - **Solved as a game and sampled (`search_nash`):** 47.3% against v3.
   Hedging against switches the bots rarely make costs more than it saves.
 
+## Phase D value network (`search_value`)
+
+A small network trained on 484,000 positions from 8,000 search-played
+battles predicts the win probability of a position. The search uses it to
+score where each pairing of choices leaves the battle. Full results:
+[reports/phaseD-value.md](reports/phaseD-value.md).
+
+- **Calibration: better than the heuristics.** Brier 0.1679 on held-out team
+  pairs against 0.1713 for the calibrated heuristic evaluation.
+- **Play: worse.** 45.2% against `search` over 4,000 battles. The engine
+  terms the search keeps are not rescaled with the network's values, so in
+  lopsided positions setup and status moves outweigh attacking. Not promoted.
+- **Pricing those terms per position (`search_value_local`): 46.0%.** It
+  sets up less, but the gain over `search_value` (+0.7) is within noise.
+
+```bash
+uv run python scripts/evaluate_paired.py search heuristic_v3 -n 2000 --seed 100 --run-dir logs/value/search-vs-v3 --record-states
+uv run python scripts/train_value.py logs/value/search-vs-v3 ... --out checkpoints/value/value_net.npz
+```
+
 ## Learning from games (Phase 6)
 
 Offline only; no production agent changes. Full results: [reports/phase6-learning.md](reports/phase6-learning.md).
@@ -602,6 +622,8 @@ src/psbot/
     lookahead.py     forward projection: sweep check and minimax endgame (v2 only)
   opponent_model/    belief over an opposing Pokémon's set, from measured set statistics
   search/            Phase C: one-turn payoff matrix (payoff.py) and zero-sum solver (matrix.py)
+  value/             Phase D: position features, state recording, value network training and
+                     the value-scored search (features, collect, train, net, search)
   analytics/         per-opponent profiles; team strength by matchup replay
   training/          decision datasets, behaviour cloning, opponent-adaptation analysis
   evaluation/        Phase 7: per-battle metrics, decision probe, aggregation, report;
@@ -621,6 +643,7 @@ src/psbot/
   report.py          Markdown performance report from evaluation results
   players/           agents (poke-env Player subclasses): heuristic, ppo (also plays hybrids),
                      scenario (setup_sweeper, switch_predictor sparring partners), search
+                     (search, search_nash, search_value[_local])
 scripts/             server setup/start, runnable entry points; showdown/ holds our custom format
 tests/               unit tests + end-to-end tests against the simulator
 vendor/              Showdown checkout (git-ignored, pinned by setup script)
