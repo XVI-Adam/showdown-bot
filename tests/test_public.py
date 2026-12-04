@@ -12,6 +12,7 @@ import json
 from datetime import date
 from pathlib import Path
 
+import pytest
 from test_official_session import (
     challenge_pm,
     local_bot,
@@ -186,7 +187,8 @@ def test_the_line_is_released_on_shutdown() -> None:
 
     sent = asyncio.run(run())
     assert "|/reject bob" in sent
-    assert sum(m.startswith("|/msg bob, ") for m in sent) == 1  # the cooldown holds the goodbye back
+    bob = [m for m in sent if m.startswith("|/msg bob, ")]
+    assert len(bob) == 2 and "going offline" in bob[1]  # the goodbye always goes out
 
 
 # ------------------------------------------- whole battles, local simulator
@@ -217,3 +219,64 @@ def test_two_strangers_play_one_after_the_other() -> None:
 
 for _mark in needs_simulator:
     test_two_strangers_play_one_after_the_other = _mark(test_two_strangers_play_one_after_the_other)
+
+
+# ------------------------------------------------------------- open hours
+
+from datetime import datetime, time, timezone  # noqa: E402
+
+from psbot.battle_adapters.public import OpenHours  # noqa: E402
+
+ONE_TO_TWO = OpenHours(time(13), time(14))
+
+
+def utc(*args: int) -> datetime:
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+def test_window_follows_eastern_time_through_daylight_saving() -> None:
+    # 13:00 ET is 18:00 UTC in winter (EST) and 17:00 UTC in summer (EDT).
+    assert ONE_TO_TWO.plan(utc(2026, 12, 4, 17, 59))[0] == "wait"
+    assert ONE_TO_TWO.plan(utc(2026, 12, 4, 18, 0))[0] == "open"
+    assert ONE_TO_TWO.plan(utc(2026, 12, 4, 19, 0))[0] == "over"
+    state, start, end = ONE_TO_TWO.plan(utc(2026, 7, 1, 17, 30))
+    assert state == "open" and start == utc(2026, 7, 1, 17) and end == utc(2026, 7, 1, 18)
+
+
+def test_after_closing_the_next_window_is_tomorrow() -> None:
+    state, start, _ = ONE_TO_TWO.plan(utc(2026, 12, 4, 23, 0))
+    assert state == "over" and start == utc(2026, 12, 5, 18)
+
+
+def test_hours_are_described_for_players() -> None:
+    assert ONE_TO_TWO.describe() == "1-2pm ET"
+    assert OpenHours(time(11, 30), time(13)).describe() == "11:30am-1pm ET"
+    assert OpenHours(time(9), time(10), "Europe/London").describe() == "9-10am Europe/London"
+
+
+def test_window_must_be_forward_and_zone_real() -> None:
+    with pytest.raises(ValueError):
+        OpenHours(time(14), time(13))
+    with pytest.raises(Exception):
+        OpenHours(time(13), time(14), "Mars/Olympus")
+
+
+def test_closing_time_turns_away_the_line_and_new_challengers() -> None:
+    async def run() -> list[str]:
+        async with scripted_session([], max_battles=10, public=policy()) as (fake, session):
+            await fake.send(challenge_pm("Alice"))  # accepted
+            await fake.send(challenge_pm("Bob"))  # waits
+            await settle()
+            await session.stop_accepting("Come back tomorrow!")
+            await fake.send(challenge_pm("Carol"))
+            await settle()
+            assert session.queue == []
+            return fake.sent_by_bot()
+
+    sent = asyncio.run(run())
+    assert sent[-4:] == [
+        "|/msg bob, Come back tomorrow!",
+        "|/reject bob",
+        "|/msg carol, Come back tomorrow!",
+        "|/reject carol",
+    ]

@@ -37,7 +37,7 @@ from poke_env.data import to_id_str
 from poke_env.player import Player
 
 from psbot.battle_adapters.official import OfficialPSClient, identity_name
-from psbot.battle_adapters.public import STATUS, PublicPolicy
+from psbot.battle_adapters.public import PublicPolicy
 from psbot.config import BATTLE_FORMAT
 
 logger = logging.getLogger(__name__)
@@ -223,6 +223,7 @@ class OfficialSession:
         self._last_finish = -1e9
         self._told_at: dict[str, float] = {}
         self._status_due = public is not None
+        self.closed_message: str | None = None  # set by stop_accepting
 
         client._on_battle_message = self._on_battle_message
         client._on_challenge_request = self._on_challenge
@@ -319,10 +320,12 @@ class OfficialSession:
             await self._tell(sender, tell)
         await self.client.send_message(f"/reject {sender}")
 
-    async def _tell(self, user_id: str, text: str) -> None:
-        """A private message, at most one per user per ``reject_cooldown``."""
+    async def _tell(self, user_id: str, text: str, final: bool = False) -> None:
+        """A private message, at most one per user per ``reject_cooldown``.
+        ``final`` messages (closing, going offline) are always sent: they are
+        the last one that person gets."""
         now = time.monotonic()
-        if now - self._told_at.get(user_id, -1e9) < self.reject_cooldown:
+        if not final and now - self._told_at.get(user_id, -1e9) < self.reject_cooldown:
             return
         self._told_at[user_id] = now
         await self.client.send_message(f"/msg {user_id}, {text}")
@@ -336,6 +339,9 @@ class OfficialSession:
     async def _public_challenge(self, sender: str, challenge_format: str) -> None:
         """Accept, put in line, or decline with a reason they can read."""
         assert self.public is not None
+        if self.closed_message is not None:
+            await self._reject(sender, "closed", tell=self.closed_message)
+            return
         if sender in self.public.blocked:
             await self._reject(sender, "blocked")  # no explanation owed
             return
@@ -369,6 +375,19 @@ class OfficialSession:
             )
             return
         await self._accept(sender)
+
+    async def stop_accepting(self, message: str) -> None:
+        """Closing time: decline new challenges and everyone waiting, with
+        ``message``; a battle in progress plays on to its end."""
+        await handle_threaded_coroutines(self._stop_accepting(message), self.client.loop)
+
+    async def _stop_accepting(self, message: str) -> None:
+        self.closed_message = message
+        logger.info("no longer accepting challenges; %d waiting are told", len(self.queue))
+        waiting, self.queue = self.queue, []
+        for user_id in waiting:
+            await self._tell(user_id, message, final=True)
+            await self.client.send_message(f"/reject {user_id}")
 
     async def _next_in_line(self) -> None:
         """Accept the next waiting challenger once the bot is free."""
@@ -519,7 +538,7 @@ class OfficialSession:
         now = time.monotonic()
         if self._status_due and self.client.logged_in.is_set():
             self._status_due = False
-            await self.client.send_message(f"/status {STATUS}")
+            await self.client.send_message(f"/status {self.public.status}")
         if self._expected is not None and now > self._expected_until:
             who, self._expected = self._expected, None
             logger.warning("no battle with %s started in time", who)
@@ -571,7 +590,7 @@ class OfficialSession:
         if self._outgoing_open and self._expected is not None:
             await self.client.send_message(f"/cancelchallenge {self._expected}")
         for waiting in self.queue:
-            await self._tell(waiting, "Sorry, I'm going offline now. Thanks for waiting, try again later!")
+            await self._tell(waiting, "Sorry, I'm going offline now. Thanks for waiting, try again later!", final=True)
             await self.client.send_message(f"/reject {waiting}")
         self.queue.clear()
         if self.active is not None:
