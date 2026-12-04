@@ -107,6 +107,11 @@ class HeuristicWeights:
     boosted_foe_passive: float = 0.0
     boosted_foe_reset: float = 0.0
 
+    # ---- Tera timing, off by default. Terastallize only when it changes
+    # this turn's outcome (``psbot.heuristics.engine.decisive_tera_reason``)
+    # instead of on the first attack it powers up.
+    tera_decisive: bool = False
+
 
 # The Phase 5 engine: the baseline plus the move model, the forward projection
 # and the damage refinements. The weights are first guesses, not tuned values:
@@ -135,6 +140,11 @@ def v2_weights() -> HeuristicWeights:
 
 def v3_weights() -> HeuristicWeights:
     return replace(HeuristicWeights(), **V3_OVERRIDES)
+
+
+def v3_tera_weights() -> HeuristicWeights:
+    """v3 with the decisive Tera rule: one change, so it can be measured alone."""
+    return replace(v3_weights(), tera_decisive=True)
 
 
 @dataclass(frozen=True)

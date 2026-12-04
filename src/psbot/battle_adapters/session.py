@@ -13,6 +13,11 @@ with the server correct:
 * it never answers the same request twice (:class:`ChoiceGuard`);
 * after a reconnect it rebuilds the battle from the log the server re-sends.
 
+In public mode (:mod:`psbot.battle_adapters.public`) anyone not blocked may
+challenge the bot. While a battle is on, further challengers wait in line with
+their challenge still open, are told their place, and are accepted in turn;
+withdrawing the challenge leaves the line.
+
 There is no ladder search here, and no way to add one from the command line.
 
 Everything in this module runs on poke-env's background event loop.
@@ -32,6 +37,7 @@ from poke_env.data import to_id_str
 from poke_env.player import Player
 
 from psbot.battle_adapters.official import OfficialPSClient, identity_name
+from psbot.battle_adapters.public import STATUS, PublicPolicy
 from psbot.config import BATTLE_FORMAT
 
 logger = logging.getLogger(__name__)
@@ -150,6 +156,9 @@ class OfficialSession:
     :param player: an agent built by ``create_official_player``.
     :param approved: usernames allowed to battle the bot. A user we challenge
         ourselves must be on it too.
+    :param public: open the bot to everyone not blocked, within these limits,
+        with a waiting line. ``approved`` may then be empty; it still decides
+        whom we may challenge.
     :param accept_timeout: seconds to wait for a battle after accepting.
     :param challenge_timeout: seconds before an unanswered challenge of ours
         is withdrawn.
@@ -162,8 +171,9 @@ class OfficialSession:
     def __init__(
         self,
         player: Player,
-        approved: Iterable[str],
+        approved: Iterable[str] = (),
         *,
+        public: PublicPolicy | None = None,
         max_battles: int = 1,
         battle_format: str = BATTLE_FORMAT,
         accept_timeout: float = 30.0,
@@ -179,7 +189,8 @@ class OfficialSession:
         self.client: OfficialPSClient = client
         self.me = to_id_str(player.username)
         self.approved = frozenset(to_id_str(u) for u in approved) - {"", self.me}
-        if not self.approved:
+        self.public = public
+        if not self.approved and public is None:
             raise ValueError("at least one approved opponent is required")
         if max_battles < 1:
             raise ValueError("max_battles must be >= 1")
@@ -206,6 +217,12 @@ class OfficialSession:
         self._last_init = 0.0
         self._lost_connection_at: float | None = None
         self._timer_started = False
+        # Public mode: challengers waiting their turn (user ids, in order),
+        # when the last battle ended, and when we last messaged each user.
+        self.queue: list[str] = []
+        self._last_finish = -1e9
+        self._told_at: dict[str, float] = {}
+        self._status_due = public is not None
 
         client._on_battle_message = self._on_battle_message
         client._on_challenge_request = self._on_challenge
@@ -229,7 +246,12 @@ class OfficialSession:
 
     @property
     def _slots_left(self) -> int:
-        return self.max_battles - len(self.outcomes) - int(self._busy)
+        return self.max_battles - len(self.outcomes) - int(self._busy) - len(self.queue)
+
+    def _allowed(self, user_id: str) -> bool:
+        if user_id in self.approved:
+            return True
+        return self.public is not None and user_id not in self.public.blocked
 
     def _settle(self, status: str, detail: str = "") -> None:
         if self.challenge_status == "pending":
@@ -260,17 +282,20 @@ class OfficialSession:
                 self._outgoing_open = False  # accepted, declined or withdrawn
             return
         if not challenge_format:
+            if sender in self.queue:
+                self.queue.remove(sender)
+                logger.info("%s withdrew and left the line (%d waiting)", sender, len(self.queue))
             return  # they withdrew; if we had accepted, accept_timeout cleans up
-        if sender == self._expected:
-            return  # the same challenge announced again: already accepted
+        if sender == self._expected or sender in self.queue:
+            return  # the same challenge announced again: already handled
+        if self.public is not None:
+            await self._public_challenge(sender, to_id_str(challenge_format))
+            return
         reason = self._refusal(sender, to_id_str(challenge_format))
         if reason is not None:
             await self._reject(sender, reason)
             return
-        self._expect(sender, self.accept_timeout)
-        logger.info("accepting challenge from %s", sender)
-        await self.client.send_message("/utm null")
-        await self.client.send_message(f"/accept {sender}")
+        await self._accept(sender)
 
     def _refusal(self, sender: str, challenge_format: str) -> str | None:
         if sender not in self.approved:
@@ -283,14 +308,81 @@ class OfficialSession:
             return "this session has played its battles"
         return None
 
-    async def _reject(self, sender: str, reason: str) -> None:
+    async def _reject(self, sender: str, reason: str, tell: str | None = None) -> None:
         now = time.monotonic()
         if now - self._rejected_at.get(sender, -1e9) < self.reject_cooldown:
             return  # one reply per challenger per cooldown: no reject spam
         self._rejected_at[sender] = now
         self.n_rejected += 1
         logger.info("declining challenge from %s: %s", sender, reason)
+        if tell:
+            await self._tell(sender, tell)
         await self.client.send_message(f"/reject {sender}")
+
+    async def _tell(self, user_id: str, text: str) -> None:
+        """A private message, at most one per user per ``reject_cooldown``."""
+        now = time.monotonic()
+        if now - self._told_at.get(user_id, -1e9) < self.reject_cooldown:
+            return
+        self._told_at[user_id] = now
+        await self.client.send_message(f"/msg {user_id}, {text}")
+
+    async def _accept(self, sender: str) -> None:
+        self._expect(sender, self.accept_timeout)
+        logger.info("accepting challenge from %s", sender)
+        await self.client.send_message("/utm null")
+        await self.client.send_message(f"/accept {sender}")
+
+    async def _public_challenge(self, sender: str, challenge_format: str) -> None:
+        """Accept, put in line, or decline with a reason they can read."""
+        assert self.public is not None
+        if sender in self.public.blocked:
+            await self._reject(sender, "blocked")  # no explanation owed
+            return
+        if challenge_format != self.format:
+            await self._reject(
+                sender, f"format {challenge_format}",
+                tell="I only play [Gen 9] Random Battle. Challenge me again in that format!",
+            )  # fmt: skip
+            return
+        problem = self.public.refusal(sender)
+        if problem is not None:
+            await self._reject(sender, problem, tell=f"Sorry, {problem}")
+            return
+        if self._slots_left < 1:
+            if len(self.outcomes) + int(self._busy) >= self.max_battles:
+                await self._reject(sender, "session full", tell="Sorry, I'm about to go offline. Try again later!")
+            else:
+                await self._reject(sender, "line full", tell="Sorry, my line is full right now. Try again in a few minutes!")
+            return
+        if len(self.queue) >= self.public.limits.queue_size:
+            await self._reject(sender, "line full", tell="Sorry, my line is full right now. Try again in a few minutes!")
+            return
+        if self._busy or self.queue:
+            self.queue.append(sender)
+            place = len(self.queue)
+            logger.info("%s joins the line at #%d", sender, place)
+            await self._tell(
+                sender,
+                f"Thanks for the challenge! I'm in a battle right now and you're #{place} in line. "
+                "Keep your challenge open and I'll accept it when it's your turn.",
+            )
+            return
+        await self._accept(sender)
+
+    async def _next_in_line(self) -> None:
+        """Accept the next waiting challenger once the bot is free."""
+        assert self.public is not None
+        if self._busy or not self.queue:
+            return
+        if time.monotonic() - self._last_finish < self.public.limits.next_gap:
+            return
+        sender = self.queue.pop(0)
+        problem = self.public.refusal(sender)  # limits may have filled meanwhile
+        if problem is not None:
+            await self._reject(sender, problem, tell=f"Sorry, {problem}")
+            return
+        await self._accept(sender)
 
     def _expect(self, user_id: str, timeout: float) -> None:
         self._expected, self._expected_until = user_id, time.monotonic() + timeout
@@ -359,7 +451,7 @@ class OfficialSession:
         if self.me not in ids:
             return "we are not a player in it"
         index = 1 - ids.index(self.me)
-        if ids[index] not in self.approved:
+        if not self._allowed(ids[index]):
             return f"opponent {ids[index]} is not approved"
         if self.active not in (None, room):
             return "another battle is already in progress"
@@ -370,6 +462,8 @@ class OfficialSession:
             self._settle("accepted")
         self.active, self.opponent = room, names[index]
         self._expected, self._outgoing_open = None, False
+        if self.public is not None:
+            self.public.state.record_game(ids[index])
         logger.info("%s: battle against %s", room, self.opponent)
         return None
 
@@ -411,16 +505,21 @@ class OfficialSession:
         self.guard.forget(room)
         if self.active == room:
             self.active = self.opponent = None
+            self._last_finish = time.monotonic()
 
     # ------------------------------------------------------------ connection
 
     def _on_login(self) -> None:
+        self._status_due = self.public is not None  # status is per connection
         if self.active is not None and self.client.n_reconnects:
             self._lost_connection_at = time.monotonic()
 
     async def _tick(self) -> None:
         """Time-based housekeeping, called a few times per second."""
         now = time.monotonic()
+        if self._status_due and self.client.logged_in.is_set():
+            self._status_due = False
+            await self.client.send_message(f"/status {STATUS}")
         if self._expected is not None and now > self._expected_until:
             who, self._expected = self._expected, None
             logger.warning("no battle with %s started in time", who)
@@ -429,6 +528,8 @@ class OfficialSession:
                 await self.client.send_message(f"/cancelchallenge {who}")
             if who == self.challenge_target:
                 self._settle("expired")
+        if self.public is not None and self.client.logged_in.is_set():
+            await self._next_in_line()
         if self.active is None or not self.client.logged_in.is_set():
             return
         if self._lost_connection_at is not None:
@@ -469,6 +570,10 @@ class OfficialSession:
             return
         if self._outgoing_open and self._expected is not None:
             await self.client.send_message(f"/cancelchallenge {self._expected}")
+        for waiting in self.queue:
+            await self._tell(waiting, "Sorry, I'm going offline now. Thanks for waiting, try again later!")
+            await self.client.send_message(f"/reject {waiting}")
+        self.queue.clear()
         if self.active is not None:
             logger.warning("%s: forfeiting, the session is closing", self.active)
             await self.client.send_message("/forfeit", self.active)

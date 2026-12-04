@@ -7,7 +7,7 @@ from typing import Any
 
 from poke_env.player import MaxBasePowerPlayer, Player, RandomPlayer, SimpleHeuristicsPlayer
 
-from psbot.players.heuristic import HeuristicPlayer, HeuristicV2Player, HeuristicV3Player
+from psbot.players.heuristic import HeuristicPlayer, HeuristicV2Player, HeuristicV3Player, HeuristicV3TeraPlayer
 from psbot.players.ppo import PPOPlayer
 from psbot.players.search import LocalRateValueSearchPlayer, NashSearchPlayer, SearchPlayer, ValueSearchPlayer
 from psbot.players.scenario import SetupSweeperPlayer, SwitchPredictorPlayer
@@ -19,6 +19,8 @@ SCRIPTED_OPPONENTS: dict[str, type[Player]] = {
     "heuristic": HeuristicPlayer,
     "heuristic_v2": HeuristicV2Player,
     "heuristic_v3": HeuristicV3Player,
+    # v3 with Tera used only when it changes the turn's outcome.
+    "heuristic_v3_tera": HeuristicV3TeraPlayer,
     # Phase C: v3 deciding by a one-turn payoff matrix (best response to an
     # attack), and the same matrix solved as a game and sampled.
     "search": SearchPlayer,

@@ -50,7 +50,7 @@ uv run pytest                                        # integration tests skip if
 Start the server (`scripts/start_server.sh`), then in another terminal:
 
 ```bash
-uv run python scripts/play_against_bot.py                                        # heuristic agent
+uv run python scripts/play_against_bot.py                                        # heuristic_v3_tera (the human-test agent)
 uv run python scripts/play_against_bot.py --bot checkpoints/hybrid-v2-sparse/final.zip   # the hybrid
 ```
 
@@ -110,6 +110,7 @@ Play (the other person must have agreed to battle a bot):
 ```bash
 uv run python scripts/play_official.py --accept-from FriendName      # wait for their challenge
 uv run python scripts/play_official.py --challenge FriendName        # or challenge them once
+uv run python scripts/play_official.py --bot heuristic --accept-from FriendName   # the original agent
 uv run python scripts/play_official.py --bot checkpoints/hybrid-v2-sparse/final.zip \
     --accept-from FriendOne,FriendTwo -n 3                           # hybrid, up to 3 battles
 ```
@@ -167,6 +168,47 @@ each player's declines today, in git-ignored `data/challenges/`. It resets
 daily. Showdown's bot policy says playing a bot must be the person's choice;
 it does not say whether a registered bot may send challenges, so check with
 staff (`/ht`) before rotating through anyone beyond friends who agreed.
+
+### Public mode: let anyone challenge the bot
+
+For posting the bot's name and letting people try it. Sending the challenge
+is their own choice, which is what Showdown's bot policy asks for; the bot
+still never challenges anyone off the consent list and never searches the
+ladder.
+
+```bash
+uv run python scripts/play_official.py --public --timeout 0          # up to 50 games, then exits
+uv run python scripts/play_official.py --public --per-player 5 --daily-games 100 --queue-size 15 -n 100
+uv run python scripts/challenge_list.py block SomeName "spammed"     # never accept them
+```
+
+How to challenge it (for your post): find the bot's username in Showdown
+(**Find a user**), click **Challenge**, pick **[Gen 9] Random Battle**. Its
+status reads "Challenge me! [Gen 9] Random Battle".
+
+| Situation | What the bot does |
+| --- | --- |
+| Free, challenge in our format | Accepts |
+| Already in a battle | Leaves the challenge open, messages "you're #N in line", accepts it in turn (5 s after the last battle ends) |
+| They withdraw while waiting | Takes them off the line |
+| Wrong format | Messages "I only play [Gen 9] Random Battle" and declines |
+| Played their games for today (`--per-player`, default 3) or the bot's daily total is reached (`--daily-games`, default 60) | Explains and declines |
+| Line full (`--queue-size`, default 10) | Explains and declines |
+| On the block list | Declines, no message |
+| Bot shutting down (Ctrl-C) | Says goodbye to everyone waiting and declines their challenges |
+
+At most one message per person per minute. Battles are one at a time.
+
+**Privacy.** In public mode every opponent is recorded under a pseudonym
+(`anon-` plus 10 hex digits): an HMAC of their user id with a random secret
+in `data/challenges/pseudonym.key` (created on first use, `chmod 600`). The
+same person always gets the same pseudonym, so ratings and player cards
+still group their games, but the dataset does not name them, and without
+the key nobody can check a guess. Names are replaced in the record and in
+the battle log (player, title, winner, side identities; chat is never kept).
+Delete the key to sever all old pseudonyms from new ones. The per-day game
+counts in `data/challenges/public.json` use real ids, reset daily, and are
+needed to enforce the limits.
 
 What the adapter adds to poke-env's client:
 
@@ -426,6 +468,11 @@ Full results: [reports/phaseB-engine.md](reports/phaseB-engine.md).
   predicted switches are not addressed yet.
 - **Candidate:** `heuristic_v3` replaces `heuristic_v2` as the agent to test
   against people; `heuristic` stays the default.
+- **Tera timing (`heuristic_v3_tera`):** Tera only when it turns a hit into a
+  KO or stops a KO on us, instead of on the first attack it powers up. 51.9%
+  against `heuristic_v3` (50.7% to 53.2%, 2,000 pairs); turn-1 Teras fell from
+  26 to 6 per 200 battles. See [reports/tera-timing.md](reports/tera-timing.md).
+  It is the default `--bot` for `play_official.py` and `play_against_bot.py`.
 
 ## Phase C search (`search`)
 
@@ -638,7 +685,8 @@ src/psbot/
   dataset/           human-battle records: reveal tracking, recorder, schema and validator
   hosting.py         a bot that accepts challenges from people on the local server
   battle_adapters/   official server: credentials, login, redaction, rate limit, reconnect,
-                     and the consent-based challenge/battle session
+                     the consent-based challenge/battle session, and public mode
+                     (public.py: limits, block list, waiting line, pseudonyms)
   analysis.py        what separates losses from wins, prediction accuracy, hybrid deviations
   report.py          Markdown performance report from evaluation results
   players/           agents (poke-env Player subclasses): heuristic, ppo (also plays hybrids),
