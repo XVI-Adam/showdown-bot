@@ -50,7 +50,7 @@ uv run pytest                                        # integration tests skip if
 Start the server (`scripts/start_server.sh`), then in another terminal:
 
 ```bash
-uv run python scripts/play_against_bot.py                                        # heuristic agent
+uv run python scripts/play_against_bot.py                                        # heuristic_v3_tera (the human-test agent)
 uv run python scripts/play_against_bot.py --bot checkpoints/hybrid-v2-sparse/final.zip   # the hybrid
 ```
 
@@ -110,6 +110,7 @@ Play (the other person must have agreed to battle a bot):
 ```bash
 uv run python scripts/play_official.py --accept-from FriendName      # wait for their challenge
 uv run python scripts/play_official.py --challenge FriendName        # or challenge them once
+uv run python scripts/play_official.py --bot heuristic --accept-from FriendName   # the original agent
 uv run python scripts/play_official.py --bot checkpoints/hybrid-v2-sparse/final.zip \
     --accept-from FriendOne,FriendTwo -n 3                           # hybrid, up to 3 battles
 ```
@@ -167,6 +168,47 @@ each player's declines today, in git-ignored `data/challenges/`. It resets
 daily. Showdown's bot policy says playing a bot must be the person's choice;
 it does not say whether a registered bot may send challenges, so check with
 staff (`/ht`) before rotating through anyone beyond friends who agreed.
+
+### Public mode: let anyone challenge the bot
+
+For posting the bot's name and letting people try it. Sending the challenge
+is their own choice, which is what Showdown's bot policy asks for; the bot
+still never challenges anyone off the consent list and never searches the
+ladder.
+
+```bash
+uv run python scripts/play_official.py --public --timeout 0          # up to 50 games, then exits
+uv run python scripts/play_official.py --public --per-player 5 --daily-games 100 --queue-size 15 -n 100
+uv run python scripts/challenge_list.py block SomeName "spammed"     # never accept them
+```
+
+How to challenge it (for your post): find the bot's username in Showdown
+(**Find a user**), click **Challenge**, pick **[Gen 9] Random Battle**. Its
+status reads "Challenge me! [Gen 9] Random Battle".
+
+| Situation | What the bot does |
+| --- | --- |
+| Free, challenge in our format | Accepts |
+| Already in a battle | Leaves the challenge open, messages "you're #N in line", accepts it in turn (5 s after the last battle ends) |
+| They withdraw while waiting | Takes them off the line |
+| Wrong format | Messages "I only play [Gen 9] Random Battle" and declines |
+| Played their games for today (`--per-player`, default 3) or the bot's daily total is reached (`--daily-games`, default 60) | Explains and declines |
+| Line full (`--queue-size`, default 10) | Explains and declines |
+| On the block list | Declines, no message |
+| Bot shutting down (Ctrl-C) | Says goodbye to everyone waiting and declines their challenges |
+
+At most one message per person per minute. Battles are one at a time.
+
+**Privacy.** In public mode every opponent is recorded under a pseudonym
+(`anon-` plus 10 hex digits): an HMAC of their user id with a random secret
+in `data/challenges/pseudonym.key` (created on first use, `chmod 600`). The
+same person always gets the same pseudonym, so ratings and player cards
+still group their games, but the dataset does not name them, and without
+the key nobody can check a guess. Names are replaced in the record and in
+the battle log (player, title, winner, side identities; chat is never kept).
+Delete the key to sever all old pseudonyms from new ones. The per-day game
+counts in `data/challenges/public.json` use real ids, reset daily, and are
+needed to enforce the limits.
 
 What the adapter adds to poke-env's client:
 
@@ -387,6 +429,85 @@ uv run python scripts/evaluate_all.py --run-dir logs/eval/phase7-mine -n 1000 --
 uv run python scripts/evaluate_all.py --run-dir logs/eval/phase7-mine --report
 ```
 
+## Phase A: paired evaluation and sparring partners
+
+Each team pair is played twice with the teams swapped, so the luck of the
+draw affects both agents equally. Teams come from the simulator's own
+random-battle generator, from a seed, in the custom format
+`gen9pairedrandombattle` (the Random Battle ruleset with player-supplied
+teams; `scripts/setup_showdown.sh` installs it). Full results:
+[reports/phaseA-evaluation.md](reports/phaseA-evaluation.md).
+
+- **Pairing helps, modestly:** one paired battle is worth 1.2 to 1.5
+  independent ones. Most of the noise is in-battle luck, not the teams.
+- **Reproduced:** `heuristic_v2` vs `heuristic` 52.6% (51.3-54.0%) over 4,000
+  paired battles. The mirror is level (no seat advantage).
+- **Sparring partners** (`setup_sweeper`, `switch_predictor`): the baseline
+  with one human-like habit. Against them a setup sweeper appears in 57% of
+  battles (1.3% otherwise), and our moves into an immunity double to 5.7%.
+  Both agents win under 40% once a sweeper is set up, and `heuristic_v2` is
+  level with both bots.
+
+```bash
+uv run python scripts/evaluate_paired.py heuristic_v2 heuristic -n 2000 --seed 1 --run-dir logs/eval/paired-mine --shard 0/4   # x4: 0/4 .. 3/4
+uv run python scripts/evaluate_paired.py heuristic_v2 heuristic --run-dir logs/eval/paired-mine --report
+```
+
+## Phase B engine (`heuristic_v3`)
+
+`heuristic_v2` plus Scarf-aware speed (with Choice-lock inference: two
+different moves since switching in rule out a Choice item) and a judgement of
+moves against a boosted foe (undo the boosts with Haze, phazing or Encore;
+do not hand it free turns with healing, Protect or our own setup). Also fixes
+Greninja-Bond's ability and lookups of in-battle formes such as Tera Ogerpon.
+Full results: [reports/phaseB-engine.md](reports/phaseB-engine.md).
+
+- **Against `setup_sweeper`:** 54.9%, +4.2 points over `heuristic_v2` on the
+  same team pairs (+1.7 to +6.8). Each change helps on its own.
+- **Elsewhere:** level with `heuristic_v2` (50.4% over 4,000 battles);
+  predicted switches are not addressed yet.
+- **Candidate:** `heuristic_v3` replaces `heuristic_v2` as the agent to test
+  against people; `heuristic` stays the default.
+- **Tera timing (`heuristic_v3_tera`):** Tera only when it turns a hit into a
+  KO or stops a KO on us, instead of on the first attack it powers up. 51.9%
+  against `heuristic_v3` (50.7% to 53.2%, 2,000 pairs); turn-1 Teras fell from
+  26 to 6 per 200 battles. See [reports/tera-timing.md](reports/tera-timing.md).
+  It is the default `--bot` for `play_official.py` and `play_against_bot.py`.
+
+## Phase C search (`search`)
+
+The Phase B engine deciding by a one-turn payoff matrix: every action of
+ours against every reply of theirs (attack, or switch to a revealed bench
+Pokémon), each played out with turn order, knockouts, hazards and the next
+turn's exchange. Full results: [reports/phaseC-search.md](reports/phaseC-search.md).
+
+- **Best response to an attack (`search`):** 53.8% against `heuristic_v3`
+  over 4,000 battles on fresh teams, and +3.1 points against
+  `switch_predictor`, but -4.3 against `setup_sweeper`. A candidate, not yet
+  promoted.
+- **Solved as a game and sampled (`search_nash`):** 47.3% against v3.
+  Hedging against switches the bots rarely make costs more than it saves.
+
+## Phase D value network (`search_value`)
+
+A small network trained on 484,000 positions from 8,000 search-played
+battles predicts the win probability of a position. The search uses it to
+score where each pairing of choices leaves the battle. Full results:
+[reports/phaseD-value.md](reports/phaseD-value.md).
+
+- **Calibration: better than the heuristics.** Brier 0.1679 on held-out team
+  pairs against 0.1713 for the calibrated heuristic evaluation.
+- **Play: worse.** 45.2% against `search` over 4,000 battles. The engine
+  terms the search keeps are not rescaled with the network's values, so in
+  lopsided positions setup and status moves outweigh attacking. Not promoted.
+- **Pricing those terms per position (`search_value_local`): 46.0%.** It
+  sets up less, but the gain over `search_value` (+0.7) is within noise.
+
+```bash
+uv run python scripts/evaluate_paired.py search heuristic_v3 -n 2000 --seed 100 --run-dir logs/value/search-vs-v3 --record-states
+uv run python scripts/train_value.py logs/value/search-vs-v3 ... --out checkpoints/value/value_net.npz
+```
+
 ## Learning from games (Phase 6)
 
 Offline only; no production agent changes. Full results: [reports/phase6-learning.md](reports/phase6-learning.md).
@@ -547,9 +668,13 @@ src/psbot/
     engine.py        sums components, ranks actions, decides Terastallization
     lookahead.py     forward projection: sweep check and minimax endgame (v2 only)
   opponent_model/    belief over an opposing Pokémon's set, from measured set statistics
+  search/            Phase C: one-turn payoff matrix (payoff.py) and zero-sum solver (matrix.py)
+  value/             Phase D: position features, state recording, value network training and
+                     the value-scored search (features, collect, train, net, search)
   analytics/         per-opponent profiles; team strength by matchup replay
   training/          decision datasets, behaviour cloning, opponent-adaptation analysis
-  evaluation/        Phase 7: per-battle metrics, decision probe, aggregation, report
+  evaluation/        Phase 7: per-battle metrics, decision probe, aggregation, report;
+                     Phase A: paired.py (team pairs, swapped replays, paired intervals)
   rl/
     observation.py   battle -> 112 floats, laid out to match the action space
     env.py           Gymnasium environment (poke-env SinglesEnv) + reward
@@ -560,11 +685,14 @@ src/psbot/
   dataset/           human-battle records: reveal tracking, recorder, schema and validator
   hosting.py         a bot that accepts challenges from people on the local server
   battle_adapters/   official server: credentials, login, redaction, rate limit, reconnect,
-                     and the consent-based challenge/battle session
+                     the consent-based challenge/battle session, and public mode
+                     (public.py: limits, block list, waiting line, pseudonyms)
   analysis.py        what separates losses from wins, prediction accuracy, hybrid deviations
   report.py          Markdown performance report from evaluation results
-  players/           agents (poke-env Player subclasses): heuristic, ppo (also plays hybrids)
-scripts/             server setup/start, runnable entry points
+  players/           agents (poke-env Player subclasses): heuristic, ppo (also plays hybrids),
+                     scenario (setup_sweeper, switch_predictor sparring partners), search
+                     (search, search_nash, search_value[_local])
+scripts/             server setup/start, runnable entry points; showdown/ holds our custom format
 tests/               unit tests + end-to-end tests against the simulator
 vendor/              Showdown checkout (git-ignored, pinned by setup script)
 reports/             evaluation reports

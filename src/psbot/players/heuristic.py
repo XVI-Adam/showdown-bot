@@ -8,7 +8,7 @@ from typing import Any
 from poke_env.battle import AbstractBattle, Move, Pokemon
 from poke_env.player import BattleOrder, Player
 
-from psbot.heuristics.context import BattleContext, v2_weights
+from psbot.heuristics.context import BattleContext, v2_weights, v3_tera_weights, v3_weights
 from psbot.heuristics.engine import ActionEvaluation, HeuristicEngine
 from psbot.heuristics.scorers import entry_damage
 from psbot.recording import BattleRecorder  # or psbot.dataset.HumanBattleRecorder: same methods
@@ -109,4 +109,22 @@ class HeuristicV2Player(HeuristicPlayer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("engine", HeuristicEngine(v2_weights()))
+        super().__init__(*args, **kwargs)
+
+
+class HeuristicV3Player(HeuristicPlayer):
+    """The Phase B engine (``v3_weights``): v2 plus Choice Scarf-aware speed
+    with Choice-lock inference, and the boosted-foe terms."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("engine", HeuristicEngine(v3_weights()))
+        super().__init__(*args, **kwargs)
+
+
+class HeuristicV3TeraPlayer(HeuristicPlayer):
+    """``heuristic_v3`` with the decisive Tera rule (``v3_tera_weights``):
+    Terastallize only when it turns a hit into a KO or saves our Pokémon."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("engine", HeuristicEngine(v3_tera_weights()))
         super().__init__(*args, **kwargs)

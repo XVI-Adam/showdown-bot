@@ -154,3 +154,49 @@ def test_reads_our_tera_type_from_the_server_request() -> None:
     battle = make_battle(me, make_mon("blissey", ["seismictoss", "softboiled", "toxic", "stealthrock"], own=False), can_tera=True)
     battle._last_request = {"side": {"pokemon": [{"ident": "p1: Charizard", "teraType": "Fire"}]}}
     assert best(battle).terastallize
+
+
+# ---- decisive Tera (v3_tera_weights): Tera only when it changes the turn
+
+
+def decisive(battle):
+    from psbot.heuristics.context import v3_tera_weights
+
+    return HeuristicEngine(v3_tera_weights()).evaluate(battle)[0]
+
+
+def test_decisive_tera_is_kept_when_it_only_adds_damage() -> None:
+    """The eager rule Terastallizes here (a bigger Flamethrower on a healthy
+    Blissey); the decisive rule keeps Tera, since nothing changes this turn."""
+    def battle():
+        me = make_mon("charizard", ["flamethrower", "airslash"], tera_type=PokemonType.FIRE)
+        return make_battle(me, make_mon("blissey", ["seismictoss", "softboiled", "toxic", "stealthrock"], own=False), can_tera=True)
+
+    assert best(battle()).terastallize
+    chosen = decisive(battle())
+    assert chosen.label == "move flamethrower"
+    assert not chosen.terastallize
+
+
+def test_decisive_tera_when_it_turns_the_hit_into_a_ko() -> None:
+    me = make_mon("charizard", ["flamethrower", "roost"], tera_type=PokemonType.FIRE)
+    snorlax = make_mon("snorlax", ["bodyslam", "curse", "rest", "sleeptalk"], own=False, hp=0.13)
+    chosen = decisive(make_battle(me, snorlax, can_tera=True))
+    assert chosen.label == "move flamethrower +tera"
+    assert "KO chance 0% -> 100%" in chosen.tera_reason
+    assert not me.is_terastallized and me.tera_type == PokemonType.FIRE  # restored
+
+
+def test_decisive_tera_when_it_saves_our_pokemon() -> None:
+    """Tera Ground turns Tyranitar's 4x Stone Edge into a resisted hit."""
+    me = make_mon("charizard", ["flamethrower", "airslash", "earthquake"], tera_type=PokemonType.GROUND, hp=0.8)
+    battle = make_battle(me, make_mon("tyranitar", TYRANITAR, own=False), can_tera=True)
+    chosen = decisive(battle)
+    assert chosen.terastallize
+    assert "their KO chance on us" in chosen.tera_reason
+
+
+def test_decisive_tera_is_not_spent_when_we_faint_anyway() -> None:
+    me = make_mon("charizard", ["flamethrower", "airslash", "earthquake"], tera_type=PokemonType.GROUND, hp=0.4)
+    battle = make_battle(me, make_mon("tyranitar", TYRANITAR, own=False), can_tera=True)
+    assert not decisive(battle).terastallize

@@ -23,7 +23,7 @@ import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 from poke_env.battle import AbstractBattle, Move, Pokemon
@@ -159,6 +159,9 @@ class HumanBattleRecorder:
     :param agent: which agent is playing (see :func:`agent_info`).
     :param source: ``"official"`` or ``"local"``: which server the battle is on.
     :param path: output file; a new timestamped file in ``data/human/`` if None.
+    :param pseudonymize: if given, the opponent's username is replaced by
+        ``pseudonymize(username)`` in the record and its log (public mode:
+        strangers are not named in the dataset).
     """
 
     wants_policy = True  # asks learned agents for their action probabilities
@@ -170,8 +173,10 @@ class HumanBattleRecorder:
         path: Path | None = None,
         opponent_kind: str = "human",
         keep_in_memory: bool = True,
+        pseudonymize: Callable[[str], str] | None = None,
     ) -> None:
         self.agent = agent
+        self.pseudonymize = pseudonymize
         self.source = source
         self.path = path or default_path(source)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -373,6 +378,12 @@ class HumanBattleRecorder:
             }
             opponent_team.append(entry)
 
+        opponent_name = battle.opponent_username
+        if self.pseudonymize is not None and opponent_name:
+            alias = self.pseudonymize(opponent_name)
+            events = scrub_events(events, opponent_name, battle.opponent_role, alias)
+            opponent_name = alias
+
         record = {
             "schema": SCHEMA,
             "battle_id": tag,
@@ -382,7 +393,7 @@ class HumanBattleRecorder:
             "finished_at": _now(),
             "agent": {**asdict(self.agent), "username": battle.player_username},
             "opponent": {
-                "username": battle.opponent_username,
+                "username": opponent_name,
                 "kind": opponent_kind or self.opponent_kind,
             },
             "role": battle.player_role,
@@ -428,3 +439,32 @@ def _opponent_actions(events: Sequence[Sequence[str]], role: str | None) -> list
         elif kind == "cant":
             actions.append({"type": "cant", "id": to_id_str(event[2])})
     return actions
+
+
+def scrub_events(events: list[list[str]], name: str, role: str | None, alias: str) -> list[list[str]]:
+    """Replace a player's name in a battle log by ``alias``.
+
+    Only where the protocol puts a username: a field that is exactly the
+    name (``|player|p2|NAME|``, ``|win|NAME``), the battle title
+    (``A vs. B``), and identities of their side (``p2: NAME``, which only
+    appears when a side condition is named after the player). A plain
+    substring replace would also rewrite moves and Pokémon when someone is
+    called "Rock" or "Pikachu".
+    """
+    if not name:
+        return events
+    side = f"{role}: {name}" if role else None
+
+    def fix(event: list[str]) -> list[str]:
+        out = []
+        for i, value in enumerate(event):
+            if value == name:
+                value = alias
+            elif side is not None and value == side:
+                value = f"{role}: {alias}"
+            elif event[0] == "title" and i == 1:
+                value = " vs. ".join(alias if part == name else part for part in value.split(" vs. "))
+            out.append(value)
+        return out
+
+    return [fix(event) for event in events]

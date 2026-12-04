@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Literal, Sequence
+from typing import Iterator, Literal, Sequence
 
-from poke_env.battle import AbstractBattle, Move, MoveCategory, Pokemon
+from poke_env.battle import AbstractBattle, Move, MoveCategory, Pokemon, PokemonType
 from poke_env.data import GenData
 
 from psbot.heuristics.context import BattleContext, HeuristicWeights
@@ -75,6 +76,61 @@ def terastallize_reason(ctx: BattleContext, move: Move) -> str | None:
     return f"Tera {tera_type.name.title()} powers up {move.id}"
 
 
+# Decisive Tera: the thresholds are first guesses, not tuned.
+TERA_KO_BEFORE = 0.5  # offensive: our KO chance without Tera is below this...
+TERA_KO_AFTER = 0.8  # ...and at least this with it
+TERA_THREAT_BEFORE = 0.5  # defensive: their KO chance on us is at least this...
+TERA_THREAT_AFTER = 0.2  # ...and at most this after Terastallizing
+
+
+@contextmanager
+def _as_terastallized(mon: Pokemon, tera_type: PokemonType) -> Iterator[None]:
+    """Treat ``mon`` as Terastallized for the duration (types, STAB), then
+    restore it exactly. The damage calculator reads these two fields."""
+    saved = (mon._terastallized, mon._terastallized_type)
+    mon._terastallized, mon._terastallized_type = True, tera_type
+    try:
+        yield
+    finally:
+        mon._terastallized, mon._terastallized_type = saved
+
+
+def decisive_tera_reason(ctx: BattleContext, move: Move) -> str | None:
+    """Terastallize only when it changes the outcome of this turn.
+
+    Tera is once per battle, so using it on the first attack it powers up
+    (``terastallize_reason``) spends it on turn 1 for a little extra damage.
+    Here it is used when, with ``move``:
+
+    * **offence:** our KO chance on their Pokémon goes from below
+      ``TERA_KO_BEFORE`` to at least ``TERA_KO_AFTER``; or
+    * **defence:** their KO chance on us (their likely best hit, as the
+      engine already models it) goes from at least ``TERA_THREAT_BEFORE`` to
+      at most ``TERA_THREAT_AFTER``.
+
+    Otherwise Tera is kept for later. Both sides are recomputed by the same
+    damage calculator with our Pokémon's types and STAB as Terastallized.
+    """
+    me, opp = ctx.me, ctx.opp
+    if not ctx.battle.can_tera or me is None or opp is None:
+        return None
+    tera_type = own_tera_type(ctx.battle, me)
+    if tera_type is None or tera_type == PokemonType.STELLAR:
+        return None  # Stellar keeps the original types; not modelled here
+    ko_before = ctx.damage(me, move).ko_probability(ctx.opp_hp)
+    threat_before = ctx.threat(me).damage.ko_probability(ctx.my_hp)
+    with _as_terastallized(me, tera_type):
+        after = BattleContext(ctx.battle, ctx.weights)  # fresh caches
+        ko_after = after.damage(me, move).ko_probability(ctx.opp_hp)
+        threat_after = after.threat(me).damage.ko_probability(ctx.my_hp)
+    name = tera_type.name.title()
+    if ko_before < TERA_KO_BEFORE and ko_after >= TERA_KO_AFTER:
+        return f"Tera {name}: {move.id} KO chance {ko_before:.0%} -> {ko_after:.0%}"
+    if threat_before >= TERA_THREAT_BEFORE and threat_after <= TERA_THREAT_AFTER:
+        return f"Tera {name}: their KO chance on us {threat_before:.0%} -> {threat_after:.0%}"
+    return None
+
+
 class HeuristicEngine:
     """Scores legal actions with a configurable list of scoring components."""
 
@@ -120,7 +176,8 @@ class HeuristicEngine:
         if evaluations and evaluations[0].kind == "move":
             best = evaluations[0]
             assert isinstance(best.target, Move)
-            reason = terastallize_reason(ctx, best.target)
+            rule = decisive_tera_reason if self.weights.tera_decisive else terastallize_reason
+            reason = rule(ctx, best.target)
             if reason is not None:
                 evaluations[0] = ActionEvaluation(
                     best.kind, best.target, best.components, terastallize=True, tera_reason=reason
