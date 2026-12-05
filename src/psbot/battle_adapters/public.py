@@ -30,9 +30,10 @@ import hmac
 import json
 import secrets
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from poke_env.data import to_id_str
 
@@ -144,10 +145,11 @@ class PublicPolicy:
     limits: PublicLimits = field(default_factory=PublicLimits)
     state: PublicState = field(default_factory=lambda: PublicState.load(None))
     blocked: frozenset[str] = frozenset()
+    status: str = STATUS  # shown next to the bot's name; under 70 characters
 
     @classmethod
-    def from_disk(cls, limits: PublicLimits | None = None) -> "PublicPolicy":
-        return cls(limits or PublicLimits(), PublicState.load(), read_blocked())
+    def from_disk(cls, limits: PublicLimits | None = None, status: str = STATUS) -> "PublicPolicy":
+        return cls(limits or PublicLimits(), PublicState.load(), read_blocked(), status)
 
     def refusal(self, player: str) -> str | None:
         """Why ``player`` may not play now, worded for them, or None.
@@ -195,3 +197,48 @@ class Pseudonymizer:
         digest = hmac.new(self._secret, to_id_str(username).encode(), hashlib.sha256).hexdigest()
         return f"anon-{digest[:10]}"
 
+
+# ------------------------------------------------------------- open hours
+
+
+@dataclass(frozen=True)
+class OpenHours:
+    """A daily window, in a named time zone so daylight saving is handled
+    (``America/New_York`` is EST in winter and EDT in summer)."""
+
+    start: time
+    end: time
+    tz: str = "America/New_York"
+
+    def __post_init__(self) -> None:
+        ZoneInfo(self.tz)  # fail early on a misspelt zone
+        if self.end <= self.start:
+            raise ValueError("the window must end after it starts, on the same day")
+
+    def window(self, now: datetime) -> tuple[datetime, datetime]:
+        """Today's window in the zone, for an aware ``now``."""
+        day = now.astimezone(ZoneInfo(self.tz)).date()
+        zone = ZoneInfo(self.tz)
+        return datetime.combine(day, self.start, zone), datetime.combine(day, self.end, zone)
+
+    def plan(self, now: datetime) -> tuple[str, datetime, datetime]:
+        """``("wait" | "open" | "over", start, end)`` for today's window."""
+        start, end = self.window(now)
+        if now < start:
+            return "wait", start, end
+        if now < end:
+            return "open", start, end
+        return "over", start + timedelta(days=1), end + timedelta(days=1)
+
+    def describe(self) -> str:
+        """``1-2pm ET``-style wording for messages to players."""
+
+        def clock(t: time) -> str:
+            hour = t.hour % 12 or 12
+            return f"{hour}:{t.minute:02d}" if t.minute else str(hour)
+
+        meridiem = "am" if self.start.hour < 12 else "pm"
+        same = (self.start.hour < 12) == (self.end.hour < 12)
+        first = clock(self.start) + ("" if same else meridiem)
+        zone = "ET" if self.tz == "America/New_York" else self.tz
+        return f"{first}-{clock(self.end)}{'am' if self.end.hour < 12 else 'pm'} {zone}"

@@ -210,6 +210,37 @@ Delete the key to sever all old pseudonyms from new ones. The per-day game
 counts in `data/challenges/public.json` use real ids, reset daily, and are
 needed to enforce the limits.
 
+### Daily public hours
+
+Open the bot to public challenges for one window a day, 1-2pm Eastern by
+default (`America/New_York`, so EST in winter and EDT in summer):
+
+```bash
+uv run python scripts/public_hours.py                        # run today's window by hand
+scripts/install_public_hours.sh                              # every day, from launchd
+scripts/install_public_hours.sh --status                     # loaded? last log lines
+scripts/install_public_hours.sh --uninstall
+scripts/install_public_hours.sh --install --per-player 5     # extra args go to public_hours.py
+```
+
+- **Before the window** it waits, logged out; **after** it exits; **inside**
+  it opens at once (a Mac that woke up late still gets the rest of the hour).
+- **While open** it is `play_official.py --public` with the status
+  "Challenge me 1-2pm ET! [Gen 9] Random Battle".
+- **At closing** new challengers and everyone in line get "I'm online
+  1-2pm ET every day. Come back tomorrow!" (always delivered, whatever the
+  one-message-a-minute limit), a battle in progress plays on, and only one
+  still going 20 minutes later (`--grace`) is forfeited.
+- **One run at a time** (a lock in `data/challenges/`). Output goes to
+  `logs/public-hours.log`.
+- **Other windows:** `--start 18:00 --end 19:30 --tz Europe/London`.
+
+launchd starts it at 12:58 local time. It does not run while the Mac
+sleeps (a missed run starts on wake). To wake the Mac for it, run
+`sudo pmset repeat wakeorpoweron MTWRFSU 12:55:00` yourself, and keep the
+Mac on power with the lid open over that hour to be safe. The bot is offline
+whenever the Mac is.
+
 What the adapter adds to poke-env's client:
 
 - login as documented in the simulator's `PROTOCOL.md`, with every failure
