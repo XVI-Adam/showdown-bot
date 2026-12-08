@@ -1,7 +1,7 @@
 """Play against a bot yourself, in the Showdown web client.
 
 Usage:
-    uv run python scripts/play_against_bot.py                       # heuristic_v3_tera, the human-test agent
+    uv run python scripts/play_against_bot.py                       # search_tera, the champion
     uv run python scripts/play_against_bot.py --bot checkpoints/hybrid-v2-sparse/final.zip
     uv run python scripts/play_against_bot.py --bot checkpoints/ppo-v1/final.zip -n 5
 
@@ -53,8 +53,8 @@ async def main(args: argparse.Namespace) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--bot", default="heuristic_v3_tera",
-        help="a scripted bot (default heuristic_v3_tera; heuristic is the original) or a checkpoint .zip",
+        "--bot", default="search_tera",
+        help="a scripted bot (default search_tera, the champion; heuristic is the original) or a checkpoint .zip",
     )
     parser.add_argument("--name", default=DEFAULT_BOT_NAME, help="the bot's username (max 18 characters)")
     parser.add_argument("-n", "--n-battles", type=int, default=10, help="battles to play before exiting")

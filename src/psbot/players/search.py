@@ -13,6 +13,15 @@ switch to a revealed bench Pokémon). How that becomes an action is the
   Unpredictable by design, but 47.3% against v3: against these bots,
   hedging against switches they rarely make costs more than it saves.
 
+``search_tera`` adds the champion's decisive Tera rule *inside* the search:
+each move whose Tera passes that rule gets a second row, played out with our
+Pokémon Terastallized (types, STAB, and the damage it takes). ``search`` only
+ever Terastallized the engine's own top move, by the old rule.
+``search_tera_safe`` also assumes a share of opponents hit an incoming
+Pokémon with their best move against it (``ANTICIPATE_SWITCH``), aimed at
+switch-ins that lose half their HP on entry, the champion's one failure
+category that credibly costs wins (reports/replay-failures-champion.md).
+
 Free switches (after a knockout), single legal actions and turns without an
 opposing Pokémon are left to the engine, as is any turn where the search
 fails: a search error costs that turn's search, never a decision.
@@ -29,15 +38,19 @@ import numpy as np
 from poke_env.battle import AbstractBattle
 from poke_env.player import BattleOrder
 
-from psbot.heuristics.context import BattleContext, v3_weights
-from psbot.heuristics.engine import HeuristicEngine
+from dataclasses import replace
+
+from psbot.heuristics.context import BattleContext, v3_tera_weights, v3_weights
+from psbot.heuristics.engine import HeuristicEngine, _as_terastallized, decisive_tera_reason
+from psbot.heuristics.mechanics import own_tera_type
 from psbot.players.heuristic import HeuristicPlayer, predictions
 from psbot.search.matrix import solve
-from psbot.search.payoff import TurnModel
+from psbot.search.payoff import Game, TurnModel, static_value
 
 logger = logging.getLogger(__name__)
 
 MIN_PROBABILITY = 0.05
+ANTICIPATE_SWITCH = 0.3  # first guess, not tuned
 
 
 MODES = ("nash", "nash_argmax", "prior", "attack_only")
@@ -79,7 +92,7 @@ class SearchPlayer(HeuristicPlayer):
         if len(evaluations) < 2 or ctx.free_switch or ctx.me is None or ctx.opp is None:
             return super().choose_move(battle)
         try:
-            game = self.turn_model(ctx).game(evaluations)
+            game = self.build_game(ctx, evaluations)
             solution = solve(game.payoff)
         except Exception:
             logger.exception("search failed on turn %s of %s", battle.turn, battle.battle_tag)
@@ -89,18 +102,21 @@ class SearchPlayer(HeuristicPlayer):
         self.n_searched += 1
         index = self._pick(game.payoff, solution.row)
         self.n_differs += index != 0
-        chosen = evaluations[index]
+        chosen = game.actions[index]
         if self.recorder is not None:
             extra = predictions(ctx, chosen)
             extra["search"] = {
-                "actions": [e.label for e in evaluations],
+                "actions": [e.label for e in game.actions],
                 "replies": [r.label for r in game.replies],
                 "strategy": [round(float(p), 3) for p in solution.row],
                 "their_strategy": [round(float(p), 3) for p in solution.col],
                 "value": round(solution.value, 3),
             }
-            self.recorder.record_decision(battle, [chosen, *[e for e in evaluations if e is not chosen]], extra=extra)
+            self.recorder.record_decision(battle, [chosen, *[e for e in game.actions if e is not chosen]], extra=extra)
         return self.create_order(chosen.target, terastallize=chosen.terastallize)
+
+    def build_game(self, ctx: BattleContext, evaluations: list) -> Game:
+        return self.turn_model(ctx).game(evaluations)
 
     def turn_model(self, ctx: BattleContext) -> TurnModel:
         return TurnModel(ctx)
@@ -130,6 +146,51 @@ class NashSearchPlayer(SearchPlayer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("mode", "nash")
         super().__init__(*args, **kwargs)
+
+
+class TeraSearchPlayer(SearchPlayer):
+    """``search`` (attack-only) with decisive Tera rows in the matrix."""
+
+    anticipate_switch = 0.0
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("engine", HeuristicEngine(v3_tera_weights()))
+        super().__init__(*args, **kwargs)
+
+    def turn_model(self, ctx: BattleContext) -> TurnModel:
+        return TurnModel(ctx, anticipate_switch=self.anticipate_switch)
+
+    def build_game(self, ctx: BattleContext, evaluations: list) -> Game:
+        # Rows without Tera first, so a tie never spends it.
+        base = [replace(e, terastallize=False, tera_reason=None) if e.terastallize else e for e in evaluations]
+        game = self.turn_model(ctx).game(base)
+        me = ctx.me
+        tera_type = own_tera_type(ctx.battle, me) if me is not None and ctx.battle.can_tera else None
+        if tera_type is None:
+            return game
+        candidates = []
+        for e in base:
+            if e.kind == "move" and (reason := decisive_tera_reason(ctx, e.target)) is not None:
+                candidates.append(replace(e, terastallize=True, tera_reason=reason))
+        if not candidates:
+            return game
+        with _as_terastallized(me, tera_type):
+            model = self.turn_model(BattleContext(ctx.battle, ctx.weights))  # fresh caches, Tera types
+            rows = np.array([[model.outcome(e, r) for r in game.replies] for e in candidates])
+        static = np.array([static_value(e) for e in candidates])
+        return Game(
+            [*game.actions, *candidates],
+            game.replies,
+            np.vstack([game.payoff, rows + static[:, None]]),
+            np.concatenate([game.static, static]),
+        )
+
+
+class SafeTeraSearchPlayer(TeraSearchPlayer):
+    """``search_tera`` that also prices switch-ins against opponents who see
+    the switch coming (``ANTICIPATE_SWITCH``)."""
+
+    anticipate_switch = ANTICIPATE_SWITCH
 
 
 class ValueSearchPlayer(SearchPlayer):

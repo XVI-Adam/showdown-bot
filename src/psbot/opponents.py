@@ -9,7 +9,14 @@ from poke_env.player import MaxBasePowerPlayer, Player, RandomPlayer, SimpleHeur
 
 from psbot.players.heuristic import HeuristicPlayer, HeuristicV2Player, HeuristicV3Player, HeuristicV3TeraPlayer
 from psbot.players.ppo import PPOPlayer
-from psbot.players.search import LocalRateValueSearchPlayer, NashSearchPlayer, SearchPlayer, ValueSearchPlayer
+from psbot.players.search import (
+    LocalRateValueSearchPlayer,
+    NashSearchPlayer,
+    SafeTeraSearchPlayer,
+    SearchPlayer,
+    TeraSearchPlayer,
+    ValueSearchPlayer,
+)
 from psbot.players.scenario import SetupSweeperPlayer, SwitchPredictorPlayer
 
 SCRIPTED_OPPONENTS: dict[str, type[Player]] = {
@@ -25,6 +32,10 @@ SCRIPTED_OPPONENTS: dict[str, type[Player]] = {
     # attack), and the same matrix solved as a game and sampled.
     "search": SearchPlayer,
     "search_nash": NashSearchPlayer,
+    # search with the decisive Tera rule inside the matrix; and with switch-ins
+    # priced against opponents who anticipate the switch.
+    "search_tera": TeraSearchPlayer,
+    "search_tera_safe": SafeTeraSearchPlayer,
     # Phase D: the search with a learned value network at its leaves.
     "search_value": ValueSearchPlayer,
     # ...with setup/status/hazard terms priced at the network's local value of damage.

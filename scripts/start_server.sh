@@ -4,6 +4,10 @@
 # --no-security disables rate limiting and login checks, which is what lets
 # bots play thousands of battles quickly. That is only acceptable because the
 # server is bound to 127.0.0.1; this script refuses to start otherwise.
+#
+# PSBOT_LOG_BATTLES=1 scripts/start_server.sh  also writes every finished
+# battle's log and inputlog to vendor/pokemon-showdown/logs/ (read by
+# psbot/replays/local.py); off by default.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

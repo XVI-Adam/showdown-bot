@@ -40,6 +40,13 @@ sed -i '' -E "s/^exports\.bindaddress = .*/exports.bindaddress = '127.0.0.1';/" 
 grep -q "^exports.bindaddress = '127.0.0.1';" "$CONFIG" \
   || { echo "error: failed to set bindaddress in $CONFIG" >&2; exit 1; }
 
+# Battle logs (log + inputlog of every finished battle) only when asked for,
+# with PSBOT_LOG_BATTLES=1: the replay pipeline re-runs and analyses them
+# (psbot/replays/local.py), but training runs would fill the disk.
+sed -i '' -E "s/^exports\.logchallenges = .*/exports.logchallenges = !!process.env.PSBOT_LOG_BATTLES;/" "$CONFIG"
+grep -q "^exports.logchallenges = !!process.env.PSBOT_LOG_BATTLES;" "$CONFIG" \
+  || { echo "error: failed to set logchallenges in $CONFIG" >&2; exit 1; }
+
 # Our own formats (the paired evaluation format). The server compiles
 # config/*.ts when it starts.
 cp "$ROOT/scripts/showdown/custom-formats.ts" "$PS_DIR/config/custom-formats.ts"

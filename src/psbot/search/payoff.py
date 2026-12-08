@@ -109,8 +109,12 @@ def static_value(evaluation: ActionEvaluation) -> float:
 class TurnModel:
     """Plays one turn forward for any (our action, their reply) pair."""
 
-    def __init__(self, ctx: BattleContext) -> None:
+    def __init__(self, ctx: BattleContext, anticipate_switch: float = 0.0) -> None:
         self.ctx = ctx
+        # Share of opponents assumed to see our switch coming and hit the
+        # incoming Pokémon with their best move against it, instead of the
+        # move aimed at the one leaving (0: the Phase C model, unchanged).
+        self.anticipate_switch = anticipate_switch
         self.battle = ctx.battle
         # Either may be None (a fainted Pokémon not yet replaced): the matchup
         # and duel helpers still work for other pairs, but ``game`` needs both.
@@ -149,11 +153,19 @@ class TurnModel:
         hit = estimate_damage(self.battle, self.opp, target, _move(aimed.move_id))
         # They may not have the move they would aim at us; then their best against the newcomer.
         p = aimed.probability
-        return DamageEstimate(
+        landed = DamageEstimate(
             p * hit.min_fraction + (1 - p) * own_best.min_fraction,
             p * hit.max_fraction + (1 - p) * own_best.max_fraction,
             p * hit.accuracy + (1 - p) * own_best.accuracy,
         ) if p < 1 else hit
+        q = self.anticipate_switch
+        if q <= 0 or own_best.expected <= landed.expected:
+            return landed
+        return DamageEstimate(
+            (1 - q) * landed.min_fraction + q * own_best.min_fraction,
+            (1 - q) * landed.max_fraction + q * own_best.max_fraction,
+            (1 - q) * landed.accuracy + q * own_best.accuracy,
+        )
 
     def matchup(self, mine: Pokemon, theirs: Pokemon) -> tuple[DamageEstimate, DamageEstimate, bool]:
         """(our best hit on them, their likely hit on us, we move first), independent of HP."""

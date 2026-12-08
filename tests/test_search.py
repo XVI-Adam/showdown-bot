@@ -142,3 +142,75 @@ def test_unknown_mode_is_rejected() -> None:
 
     with pytest.raises(ValueError):
         SearchPlayer(mode="greedy", start_listening=False)
+
+
+# ------------------------------------------------------------ search_tera
+
+
+def _tera_game(battle, safe: bool = False):
+    from psbot.heuristics.context import v3_tera_weights
+    from psbot.players.search import SafeTeraSearchPlayer, TeraSearchPlayer
+
+    cls = SafeTeraSearchPlayer if safe else TeraSearchPlayer
+    player = cls.__new__(cls)  # build_game needs no server connection
+    ctx = BattleContext(battle, v3_tera_weights())
+    evaluations = HeuristicEngine(v3_tera_weights()).evaluate(battle, ctx)
+    return player.build_game(ctx, evaluations)
+
+
+def test_search_tera_adds_a_row_only_for_a_decisive_tera() -> None:
+    from poke_env.battle import PokemonType
+
+    me = make_mon("charizard", ["flamethrower", "roost"], tera_type=PokemonType.FIRE)
+    snorlax = make_mon("snorlax", ["bodyslam", "curse", "rest", "sleeptalk"], own=False, hp=0.13)
+    game = _tera_game(make_battle(me, snorlax, can_tera=True))
+    labels = [a.label for a in game.actions]
+    assert "move flamethrower +tera" in labels and "move flamethrower" in labels
+    assert game.payoff.shape == (len(labels), len(game.replies))
+    tera, plain = labels.index("move flamethrower +tera"), labels.index("move flamethrower")
+    assert game.payoff[tera, 0] > game.payoff[plain, 0]  # the KO is worth it
+    assert not me.is_terastallized  # restored after the Tera rows
+
+    blissey = make_mon("blissey", ["seismictoss", "softboiled", "toxic", "stealthrock"], own=False)
+    me2 = make_mon("charizard", ["flamethrower", "airslash"], tera_type=PokemonType.FIRE)
+    game = _tera_game(make_battle(me2, blissey, can_tera=True))
+    assert not any(a.terastallize for a in game.actions)  # extra damage only: Tera kept
+
+
+def test_search_tera_defensive_row_takes_less() -> None:
+    from poke_env.battle import PokemonType
+
+    me = make_mon("charizard", ["flamethrower", "airslash", "earthquake"], tera_type=PokemonType.GROUND, hp=0.8)
+    ttar = make_mon("tyranitar", ["stoneedge", "crunch", "earthquake", "stealthrock"], own=False)
+    game = _tera_game(make_battle(me, ttar, can_tera=True))
+    rows = {a.label: k for k, a in enumerate(game.actions)}
+    tera = [label for label in rows if label.endswith("+tera")]
+    assert tera
+    plain = tera[0].removesuffix(" +tera")
+    assert game.payoff[rows[tera[0]], 0] > game.payoff[rows[plain], 0]
+
+
+def test_no_tera_rows_once_tera_is_used() -> None:
+    from poke_env.battle import PokemonType
+
+    me = make_mon("charizard", ["flamethrower", "roost"], tera_type=PokemonType.FIRE)
+    snorlax = make_mon("snorlax", ["bodyslam", "curse"], own=False, hp=0.13)
+    game = _tera_game(make_battle(me, snorlax, can_tera=False))
+    assert not any(a.terastallize for a in game.actions)
+
+
+def test_anticipated_switch_makes_a_bad_switch_in_costlier() -> None:
+    # Heatran's move aimed at Garchomp barely scratches Corviknight; its best
+    # move against Corviknight (a Fire move) does far more. With a share of
+    # opponents anticipating the switch, the switch-in is charged for it.
+    corviknight = make_mon("corviknight", ["bravebird", "roost"])
+    _, ctx, plain, evaluations = _game_setup(our_bench=[corviknight])
+    switch = _action(evaluations, "switch corviknight")
+    attack = plain.replies()[0]
+    wary = TurnModel(ctx, anticipate_switch=0.3)
+    assert wary.their_hit(corviknight).expected > plain.their_hit(corviknight).expected + 0.1
+    assert wary.outcome(switch, attack) < plain.outcome(switch, attack) - 0.1
+    # Staying in, and every attack of ours, are unchanged.
+    assert wary.their_hit(ctx.me).expected == plain.their_hit(ctx.me).expected
+    move = _action(evaluations, "move earthquake")
+    assert wary.outcome(move, attack) == pytest.approx(plain.outcome(move, attack))

@@ -153,6 +153,61 @@ def opponent_pokemon(ident: str, mon: Pokemon, shown: Revealed) -> dict[str, Any
     }
 
 
+def battle_snapshot(battle: AbstractBattle, tracker: RevealTracker) -> dict[str, Any]:
+    """What the deciding player knows at a decision, from their battle object
+    and a reveal tracker caught up with the log they have seen. Shared by the
+    live recorder and the replay parser (``psbot.replays.perspective``)."""
+    active, opp_active = battle.active_pokemon, battle.opponent_active_pokemon
+    ours = [(ident, mon) for ident, mon in battle.team.items()]
+    theirs = [(ident, mon) for ident, mon in battle.opponent_team.items()]
+    entry: dict[str, Any] = {
+        "turn": battle.turn,
+        "event_index": tracker.n_events,
+        "forced_switch": bool(battle.force_switch),
+        "active": next((own_pokemon(i, m, battle) for i, m in ours if m is active), None),
+        "bench": [own_pokemon(i, m, battle) for i, m in ours if m is not active],
+        "opponent_active": next(
+            (opponent_pokemon(i, m, tracker.get(i)) for i, m in theirs if m is opp_active), None
+        ),
+        "opponent_bench": [
+            opponent_pokemon(i, m, tracker.get(i)) for i, m in theirs if m is not opp_active
+        ],
+        # How many of their Pokémon we have not seen at all. Nothing is
+        # recorded about those, not even a guess.
+        "opponent_unseen": max(0, 6 - len(theirs)),
+        "field": {
+            "weather": sorted(_names(battle.weather)),
+            "fields": sorted(_names(battle.fields)),
+            "side_conditions": _names(battle.side_conditions),
+            "opponent_side_conditions": _names(battle.opponent_side_conditions),
+        },
+    }
+    entry.update(legal_actions(battle))
+    return entry
+
+
+def legal_actions(battle: AbstractBattle) -> dict[str, Any]:
+    """Legal actions, in the 26-action space the learned agents use."""
+    try:
+        mask = [int(x) for x in SinglesEnv.get_action_mask(battle)]
+    except Exception:
+        logger.debug("no action mask on turn %s", battle.turn, exc_info=True)
+        legal = [{"index": None, "action": f"move {m.id}"} for m in battle.available_moves]
+        legal += [{"index": None, "action": f"switch {m.species}"} for m in battle.available_switches]
+        return {"action_mask": None, "legal_actions": legal}
+    legal = []
+    for index, allowed in enumerate(mask):
+        if not allowed:
+            continue
+        try:
+            order = SinglesEnv.action_to_order(np.int64(index), battle, fake=True, strict=False)
+            label = order_label(order)
+        except Exception:
+            label = f"action {index}"
+        legal.append({"index": index, "action": label})
+    return {"action_mask": mask, "legal_actions": legal}
+
+
 class HumanBattleRecorder:
     """Collects decisions during battles and appends finished battles to a file.
 
@@ -207,58 +262,12 @@ class HumanBattleRecorder:
 
     def _snapshot(self, battle: AbstractBattle) -> dict[str, Any]:
         self._started.setdefault(battle.battle_tag, _now())
-        tracker = self._revealed(battle)
-        active, opp_active = battle.active_pokemon, battle.opponent_active_pokemon
-        ours = [(ident, mon) for ident, mon in battle.team.items()]
-        theirs = [(ident, mon) for ident, mon in battle.opponent_team.items()]
-        entry: dict[str, Any] = {
-            "turn": battle.turn,
-            "event_index": tracker.n_events,  # raw; rewritten when the battle is saved
-            "forced_switch": bool(battle.force_switch),
-            "active": next((own_pokemon(i, m, battle) for i, m in ours if m is active), None),
-            "bench": [own_pokemon(i, m, battle) for i, m in ours if m is not active],
-            "opponent_active": next(
-                (opponent_pokemon(i, m, tracker.get(i)) for i, m in theirs if m is opp_active), None
-            ),
-            "opponent_bench": [
-                opponent_pokemon(i, m, tracker.get(i)) for i, m in theirs if m is not opp_active
-            ],
-            # How many of their Pokémon we have not seen at all. Nothing is
-            # recorded about those, not even a guess.
-            "opponent_unseen": max(0, 6 - len(theirs)),
-            "field": {
-                "weather": sorted(_names(battle.weather)),
-                "fields": sorted(_names(battle.fields)),
-                "side_conditions": _names(battle.side_conditions),
-                "opponent_side_conditions": _names(battle.opponent_side_conditions),
-            },
-        }
-        entry.update(self._legal(battle))
-        return entry
+        # event_index is raw here; rewritten when the battle is saved
+        return battle_snapshot(battle, self._revealed(battle))
 
     @staticmethod
     def _legal(battle: AbstractBattle) -> dict[str, Any]:
-        """Legal actions, in the 26-action space the learned agents use."""
-        try:
-            mask = [int(x) for x in SinglesEnv.get_action_mask(battle)]
-        except Exception:
-            logger.debug("no action mask on turn %s", battle.turn, exc_info=True)
-            legal = [{"index": None, "action": f"move {m.id}"} for m in battle.available_moves]
-            legal += [
-                {"index": None, "action": f"switch {m.species}"} for m in battle.available_switches
-            ]
-            return {"action_mask": None, "legal_actions": legal}
-        legal = []
-        for index, allowed in enumerate(mask):
-            if not allowed:
-                continue
-            try:
-                order = SinglesEnv.action_to_order(np.int64(index), battle, fake=True, strict=False)
-                label = order_label(order)
-            except Exception:
-                label = f"action {index}"
-            legal.append({"index": index, "action": label})
-        return {"action_mask": mask, "legal_actions": legal}
+        return legal_actions(battle)
 
     @staticmethod
     def _selected(battle: AbstractBattle, order: BattleOrder | None, label: str) -> dict[str, Any]:

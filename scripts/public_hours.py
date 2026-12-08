@@ -140,7 +140,7 @@ if __name__ == "__main__":
     parser.add_argument("--end", type=parse_clock, default=parse_clock("14:00"), help="closing time, 24-hour (default 14:00)")
     parser.add_argument("--tz", default="America/New_York", help="time zone of --start/--end (default America/New_York: EST/EDT)")
     parser.add_argument("--grace", type=float, default=20, help="minutes a battle may run past closing before forfeiting")
-    parser.add_argument("--bot", default="heuristic_v3_tera", help="scripted bot or checkpoint .zip")
+    parser.add_argument("--bot", default="search_tera", help="scripted bot or checkpoint .zip")
     parser.add_argument("--per-player", type=int, default=PublicLimits().per_player, help="games per player per day")
     parser.add_argument("--daily-games", type=int, default=PublicLimits().daily_games, help="games per day in total")
     parser.add_argument("--queue-size", type=int, default=PublicLimits().queue_size, help="people waiting at most")

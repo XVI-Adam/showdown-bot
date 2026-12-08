@@ -154,8 +154,8 @@ async def main(args: argparse.Namespace) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--bot", default="heuristic_v3_tera",
-        help="a scripted bot (default heuristic_v3_tera; heuristic is the original) or a checkpoint .zip",
+        "--bot", default="search_tera",
+        help="a scripted bot (default search_tera, the champion; heuristic is the original) or a checkpoint .zip",
     )
     parser.add_argument(
         "--accept-from", action="append", metavar="USER[,USER]",
