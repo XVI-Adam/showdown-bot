@@ -50,7 +50,7 @@ uv run pytest                                        # integration tests skip if
 Start the server (`scripts/start_server.sh`), then in another terminal:
 
 ```bash
-uv run python scripts/play_against_bot.py                                        # heuristic_v3_tera (the human-test agent)
+uv run python scripts/play_against_bot.py                                        # search_tera (the champion)
 uv run python scripts/play_against_bot.py --bot checkpoints/hybrid-v2-sparse/final.zip   # the hybrid
 ```
 
@@ -518,6 +518,21 @@ turn's exchange. Full results: [reports/phaseC-search.md](reports/phaseC-search.
   promoted.
 - **Solved as a game and sampled (`search_nash`):** 47.3% against v3.
   Hedging against switches the bots rarely make costs more than it saves.
+- **Tera inside the search (`search_tera`):** `search` only ever Terastallized
+  the engine's top move, by the old eager rule, whatever the search then
+  chose. Here each move whose Tera passes the champion's decisive rule gets
+  its own row in the matrix, played out with our Pokémon Terastallized
+  (damage dealt and taken), and Tera rows lose ties. On the reserved benchmark
+  (seed 20261208, 2,000 pairs each) it beats `heuristic_v3_tera` head to head
+  54.8% (53.5% to 56.1%) and is better or level against every panel opponent,
+  `setup_sweeper` included (+2.5%, +0.7% to +4.4%); it passes the promotion
+  rule. See `reports/benchmark-search_tera.md`.
+- **Wary switch-ins (`search_tera_safe`):** also charges an incoming Pokémon
+  for the 30% of opponents (a first guess) who see the switch coming and use
+  their best move against it, aimed at the champion's validated bad-switch
+  failure. A Pokémon already doomed next turn is unaffected, since the model
+  values its HP the same now or later. Sanity run against `heuristic_v3_tera`
+  (seed 300, 100 pairs): 52.0% vs `search_tera`'s 59.0%, so not benchmarked.
 
 ## Phase D value network (`search_value`)
 
@@ -538,6 +553,223 @@ score where each pairing of choices leaves the battle. Full results:
 uv run python scripts/evaluate_paired.py search heuristic_v3 -n 2000 --seed 100 --run-dir logs/value/search-vs-v3 --record-states
 uv run python scripts/train_value.py logs/value/search-vs-v3 ... --out checkpoints/value/value_net.npz
 ```
+
+## Replay intelligence pipeline
+
+Public Gen 9 Random Battle replays become structured, per-player training
+data. Everything is stored under git-ignored `data/replays/`.
+
+### R1: collection
+
+```bash
+uv run python scripts/collect_replays.py collect --max-replays 500      # newest first; Ctrl-C safe, resumes
+uv run python scripts/collect_replays.py collect --sort rating --max-pages 10
+uv run python scripts/collect_replays.py collect --refresh              # new uploads since the last run
+uv run python scripts/collect_replays.py collect --our-bot              # replays of our bot's games
+uv run python scripts/collect_replays.py status
+```
+
+- **API** (`psbot/replays/api.py`): `search.json` (50 per page, `before`
+  is a strict bound on upload time, `sort=rating` pages by `page`) and
+  `<id>.json`. At least 1.5 s between requests, backoff with `Retry-After`,
+  500 requests per run by default, a generic User-Agent.
+- **Store** (`store.py`): the API's JSON byte for byte, gzipped, plus
+  `index.jsonl`. Duplicates are refused by id and by a hash of the battle
+  lines. Writes are atomic, and a crash between file and index is repaired
+  on the next start.
+- **Validity** (`validate.py`): public, singles, 6 v 6, started, has a
+  result, and not abandoned before turn 3 by forfeit or timeout. Later
+  forfeits are kept and marked. Invalid replays are stored and flagged, and
+  `revalidate` re-applies changed rules without downloading again.
+
+### R2: per-player reconstruction
+
+```bash
+uv run python scripts/parse_replays.py resim     # re-run each replay on its own simulator version
+uv run python scripts/parse_replays.py parse     # per-player decision records
+uv run python scripts/parse_replays.py status
+```
+
+A replay's JSON carries an `inputlog`: the simulator commit, the battle's
+and both players' random seeds, and every choice. Re-running it on that
+commit reproduces the battle exactly, including both teams, every request
+(the exact legal actions) and each player's private view.
+
+- **Versions** (`sims.py`): each commit is built in `vendor/sims/<commit>`
+  in a few seconds, used, and deleted. Teams are generated from version-
+  specific set data, so only 52% of replays reproduce on our pinned build,
+  but 100% on their own.
+- **Verification** (`resim.py`): a re-run is kept only if its log equals the
+  replay's line for line, ignoring timestamps, chat, rating and ladder
+  messages.
+- **Perspective** (`perspective.py`): player N's record is built only from
+  what N's client was sent: channel N of the log (their own exact HP, the
+  opponent's in percent), N's requests and N's choices. These are fed to
+  poke-env's `Battle` and snapshotted by the same code that records live
+  battles (`battle_snapshot`). The labels are the same (revealed, inferred,
+  unknown), and so are the legal actions and the 112-feature observation.
+  The opponent's simultaneous choice is stored only under `labels`. The
+  generated teams are stored under `hidden`, for validation only.
+- **Names** are replaced by the same HMAC pseudonyms as the human dataset.
+
+**Pilot (2026-12-08).** 252 replays: 150 newest, 100 highest rated and 2 of
+our bot's games. 248 were valid, and the other 4 were forfeits before turn
+3. All 248 were re-run and verified across 65 simulator versions, giving
+15,334 decisions with no validator error. On our bot's replayed battle, all
+51 decisions match the live record field for field, observation vectors
+included. Tests: `tests/test_replays_collect.py` and
+`tests/test_replays_parse.py` (truncation invariance, tampering with the
+opponent's secrets, percent-only opposing HP, ground-truth teams).
+
+Known limitation, shared with live play: when an Illusion breaks, poke-env
+resets the impersonated Pokémon's HP to unknown (shown as 0) instead of its
+last seen value.
+
+### R3: decision analysis
+
+```bash
+uv run python scripts/analyze_replays.py run          # every decision of both players
+uv run python scripts/analyze_replays.py calibrate    # do the estimates predict anything?
+```
+
+Each decision is analysed from the decider's own view (`analyze.py`): the
+`heuristic_v3_tera` engine's scores, damage ranges and KO odds of each move,
+the opponent's likely threat, setup and sweep conditions, the one-turn payoff
+matrix against the opponent's plausible replies (`search`), and the value
+network before and after. Four estimators (engine, attack-only search,
+worst-case search, Nash) each give the chosen action a regret in HP bars,
+and the estimate keeps the demonstrated action apart from its estimated
+quality: `best` / `near_best` (< 0.10) / `inaccuracy` / `mistake` (≥ 0.35),
+with a confidence from estimator agreement and hidden information.
+
+**Calibration is negative so far** (248 human replays, 15,334 decisions):
+- decisions graded `mistake` are followed by the same win rate as `best`
+  ones at equal value-network footing (+0.013, 95% CI −0.015 to +0.041);
+- the mistake rate is flat across rating bands (about 0.29–0.33);
+- the engine flags 54–58% of human voluntary switches as mistakes at every
+  rating, against about 25% of moves: it undervalues switching.
+
+So the quality estimates are **not** training labels; they are stored apart
+from the actions and marked unvalidated.
+
+### R4: failure reports
+
+```bash
+uv run python scripts/failure_report.py --root data/replays --summary reports/replay-failures-human.md
+uv run python scripts/failure_report.py --root data/replays-local/champion-losses --select prefix:Agent \
+    --title heuristic_v3_tera --summary reports/replay-failures-champion.md --losses reports/champion-losses
+```
+
+`failures.py` detects preventable sweeps, missed KOs, bad switches, wasted
+turns (a move that failed), incorrect immunity assumptions, poor setup,
+endgame mistakes and incorrect opponent predictions, each with an impact
+(win probability lost), a confidence and its evidence. They are ranked by
+count × mean impact × mean confidence, separately for won and lost sides,
+and one page per lost battle explains each failure. Each category is also
+**tested against outcomes**: win rate after decisions with it minus after
+decisions without, at equal value-network footing, with a bootstrap interval
+over battles. Only categories whose whole interval is below zero are called
+validated.
+
+Our own battles reach the pipeline through the local server: with
+`PSBOT_LOG_BATTLES=1` it writes each battle's log and inputlog, and
+`psbot.replays.local.import_logs` turns them into verified replays.
+
+**Results (2026-12-08).**
+
+| Category | Human replays (248) | `heuristic_v3_tera` (120 local battles) |
+| --- | --- | --- |
+| preventable_sweep | validated, −0.31 | validated, −0.21 |
+| bad_switch | not validated (−0.03, CI to 0.00) | **validated, −0.13**; 2.2 per 100 decisions in losses vs 1.4 in wins |
+| endgame_mistake | not validated | validated, −0.07 (5 cases) |
+| wasted_turn | validated, −0.11 | not validated |
+| incorrect_prediction | most frequent, not validated | most frequent, not validated |
+| missed_ko | not validated | none found |
+
+For the champion the actionable finding is switching: switches into a
+Pokémon that then loses half its HP or more on entry cost wins (63 of the
+68 flagged switches are of this kind), so the engine's switch-in safety
+check is the first place to look. The prediction category,
+although the most frequent, does not separate wins from losses in either
+data set.
+
+### R5: versioned datasets
+
+```bash
+uv run python scripts/build_datasets.py --name all \
+    --source public=data/replays --source champion=data/replays-local/champion-losses
+```
+
+Writes `data/replays/datasets/<name>-v<N>/`, never overwriting an earlier
+version. Per split (`train`, `validation`, `test`, by replay id so both
+sides of a battle stay together):
+
+- `decisions-<split>.npz`: a `DecisionDataset` with one row per decision
+  of either player, from that player's view (observation, mask, action,
+  that player's outcome). Use it for behaviour cloning (`obs, mask ->
+  action`) and value estimation (`obs -> outcome`). The action is a
+  demonstration, not a correct answer, winner or loser.
+- `opponent-<split>.npz` / `.jsonl`: the decider's observation and the
+  opponent's same-round choice: move or switch, Tera, which already
+  revealed move (or a new one), and whether the switch target was already
+  seen.
+- `quality-<split>.jsonl`: the R3 estimates, row for row, marked
+  `validated: false`.
+- `manifest.json`: git commit, parser and analyzer versions, sources, the
+  replay ids of each split, simulator versions, salt, counts, skipped rows,
+  file hashes, a leakage report and player overlap between splits.
+
+`all-v1` (2026-12-08): 368 replays, 22,821 decisions (18,546 / 2,220 /
+2,055), 19,836 opponent labels (19% switches; half of opponent moves had not
+been revealed yet). No replay or identical observation is shared between
+train and the other splits. Player overlap is high (about 70% of held-out
+rows come from players also in train), mostly our local bot accounts, so
+held-out scores measure new battles, not new players.
+
+### R6: the benchmark and the promotion rule
+
+```bash
+uv run python scripts/benchmark.py run search_tera -n 2000 --shards 4         # champion's panel, once
+uv run python scripts/benchmark.py run CANDIDATE -n 2000 --shards 4           # panel + head to head
+uv run python scripts/benchmark.py report CANDIDATE --dataset data/replays/datasets/all-v1
+```
+
+Every candidate (any agent name, or a PPO checkpoint path; `heuristic`,
+PPO and hybrid agents are unchanged) is played on paired battles with teams
+from the reserved seed `20261208`, which no training or tuning run may use.
+It plays a fixed panel of opponent types (`heuristic`, `setup_sweeper`,
+`switch_predictor`, `max_base_power`), and the champion plays the same team
+pairs, so each opponent gives a pair-by-pair difference. Then it plays the
+champion head to head. The report (`reports/benchmark-<candidate>.md`) gives
+win rates with paired 95% intervals by opponent type, net KOs by battle
+stage, sweep prevention, switching quality, missed-KO frequency and immunity
+moves, candidate beside champion, plus opponent-prediction accuracy on the
+dataset's held-out replays.
+
+**Promotion** (`psbot/evaluation/benchmark.py`) requires all of:
+- at least 2,000 verified head-to-head pairs with the lower 95% bound
+  above 50%;
+- not credibly worse than the champion against any panel opponent;
+- the benchmark seed and the champion's simulator commit.
+
+Otherwise the champion stays. A 30-pair smoke run with `heuristic` as the
+candidate exercised the whole path and, as it should, did not promote.
+
+**Current champion: `search_tera`** (promoted 2026-12-08 from
+`heuristic_v3_tera`; 54.8% head to head, 53.5–56.1%, and better or level
+against every panel opponent, see `reports/benchmark-search_tera.md`). It is
+the default `--bot` for local, official and public-hours play. Its panel runs
+from that benchmark (`logs/benchmark/search_tera/vs-*`) are reused for the
+next candidate; `heuristic_v3_tera` stays registered for comparisons, and
+`heuristic` stays the frozen baseline. The R4 failure analysis above was
+done on `heuristic_v3_tera`.
+
+**Opponent prediction, held-out replays (all-v1 test split, 1,782 rows).**
+The champion's opponent model (search's likeliest reply, engine threat
+move) calls move vs switch right 73.6% of the time (71.5–75.6%), *below*
+"always attack" at 81.2% (79.3–82.9%). It does catch 54% of switches,
+and it names the exact move 41% of the time against 31%. A learned
+predictor trained on `opponent-train` has a measured target to beat here.
 
 ## Learning from games (Phase 6)
 
